@@ -6,6 +6,7 @@
 module HLint(hlint, readAllSettings) where
 
 import Control.Applicative
+import Control.Concurrent.Stream
 import Control.Monad.Extra
 import Control.Exception.Extra
 import Control.Concurrent.Extra
@@ -33,7 +34,6 @@ import Test.All
 import Hint.All
 import Refact
 import Timing
-import Parallel
 import GHC.All
 import CC
 import EmbedData
@@ -201,7 +201,7 @@ getIdeas cmd@CmdMain{..} settings = do
     let flags = cmdParseFlags cmd
     ideas <- if cmdCross
         then applyHintFiles flags settings cmdFiles
-        else concat <$> parallel cmdThreads [evaluateList =<< applyHintFile flags settings x Nothing | x <- cmdFiles]
+        else concat <$> mapConcurrentlyBounded cmdThreads id [evaluateList =<< applyHintFile flags settings x Nothing | x <- cmdFiles]
     pure $ if not (null cmdOnly)
         then [i | i <- ideas, ideaHint i `elem` cmdOnly]
         else ideas

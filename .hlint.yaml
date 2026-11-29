@@ -40,7 +40,6 @@
   - {name: Control.Arrow, within: []}
 
 - functions:
-  - {name: unsafeInterleaveIO, within: Parallel}
   - {name: unsafePerformIO, within: [Util.exitMessageImpure, Test.Util.ref, Timing]}
   - {name: unsafeCoerce, within: [Util.gzip, GHC.Util.Refact.Utils]}
   - {name: Data.List.nub, within: []}
