@@ -75,6 +75,7 @@ library
         cmdargs >= 0.10.22,
         uniplate >= 1.5,
         ansi-terminal >= 0.8.1,
+        async >= 2.2.6,
         extra >= 1.7.3,
         refact >= 0.3,
         aeson >= 1.3,
@@ -119,7 +120,6 @@ library
         Idea
         Report
         Util
-        Parallel
         Refact
         Timing
         CC
