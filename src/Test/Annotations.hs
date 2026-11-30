@@ -63,7 +63,8 @@ testAnnotations setting file rpath = do
     where
         f (TestCase loc refact inp out additionalSettings) = do
             ideas <- liftIO $ try_ $ do
-                res <- applyHintFile defaultParseFlags (setting ++ additionalSettings) file $ Just inp
+                let s = setting ++ additionalSettings
+                res <- applyHintFile defaultParseFlags s (allHints s) file $ Just inp
                 evaluate $ length $ show res
                 pure res
 
