@@ -175,7 +175,7 @@
     - warn: {lhs: foldl (++) "", rhs: concat, note: IncreasesLaziness}
     - warn: {lhs: foldl f (head x) (tail x), rhs: foldl1 f x}
     - warn: {lhs: foldr f (last x) (init x), rhs: foldr1 f x}
-    - warn: {lhs: "foldr (\\c a -> x : a) []", rhs: "map (\\c -> x)"}
+    - warn: {lhs: "foldr (\\c a -> x : a) []", rhs: "map (\\c -> x) . Data.Foldable.toList"}
     - warn: {lhs: foldr (.) id l z, rhs: foldr ($) z l}
     - warn: {lhs: span (not . p), rhs: break p}
     - warn: {lhs: break (not . p), rhs: span p}
@@ -1648,8 +1648,8 @@
 # {-# LANGUAGE TypeApplications #-} \
 # foo = const @_ @SomeException
 # foo = id 12 -- 12
-# yes = foldr (\ curr acc -> (+ 1) curr : acc) [] -- map (\ curr -> (+ 1) curr)
-# yes = foldr (\ curr acc -> curr + curr : acc) [] -- map (\ curr -> curr + curr)
+# yes = foldr (\ curr acc -> (+ 1) curr : acc) [] -- map (\ curr -> (+ 1) curr) . Data.Foldable.toList
+# yes = foldr (\ curr acc -> curr + curr : acc) [] -- map (\ curr -> curr + curr) . Data.Foldable.toList
 # no = foo $ (,) x $ do {this is a test; and another test}
 # no = sequence (return x)
 # no = sequenceA (pure a)
