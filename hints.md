@@ -2977,7 +2977,7 @@ foldr (\ c a -> x : a) []
 <br>
 RHS:
 <code>
-map (\ c -> x)
+map (\ c -> x) . Data.Foldable.toList
 </code>
 <br>
 </td>
