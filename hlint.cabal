@@ -138,6 +138,7 @@ library
     GHC.Util.ApiAnnotation
     GHC.Util.Brackets
     GHC.Util.DynFlags
+    GHC.Util.Fixity
     GHC.Util.FreeVars
     GHC.Util.HsDecl
     GHC.Util.HsExpr
