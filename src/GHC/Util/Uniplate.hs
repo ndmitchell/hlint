@@ -272,45 +272,59 @@ leafTyCons =
     , "Text"
     ]
 
+-- | The explored types, and for each type the types with a field of that
+-- type. Kept together so that each oracle only walks the ancestors of its
+-- target.
+data Graph = Graph !(Map TypeRep Node) !(Map TypeRep (Set TypeRep))
+
+emptyGraph :: Graph
+emptyGraph = Graph Map.empty Map.empty
+
+unionGraph :: Graph -> Graph -> Graph
+unionGraph (Graph n1 p1) (Graph n2 p2) = Graph (Map.union n1 n2) (Map.unionWith Set.union p1 p2)
+
 -- | All types reachable from the given ones.
-explore :: [DataBox] -> Map TypeRep Node
-explore = go Map.empty
+explore :: [DataBox] -> Graph
+explore = exploreFrom emptyGraph
+
+-- | Extend a graph with the types reachable from the given ones.
+exploreFrom :: Graph -> [DataBox] -> Graph
+exploreFrom = go
   where
-    go seen [] = seen
-    go seen (b@(DataBox p) : rest)
-      | boxKey b `Map.member` seen = go seen rest
+    go graph [] = graph
+    go graph@(Graph nodes parents) (b@(DataBox p) : rest)
+      | key `Map.member` nodes = go graph rest
       | otherwise =
           let node = nodeOf p
               next = case node of
                 Fields fs -> fs
                 Opaque -> []
-           in go (Map.insert (boxKey b) node seen) (next <> rest)
+              parents' = foldr (\f -> Map.insertWith Set.union (boxKey f) (Set.singleton key)) parents next
+           in go (Graph (Map.insert key node nodes) parents') (next <> rest)
+      where
+        key = boxKey b
 
 -- | The types from which a value of the target type, or an opaque type, can
 -- be reached.
-buildFollow :: TypeRep -> Map TypeRep Node -> Follow
-buildFollow target graph =
+buildFollow :: TypeRep -> Graph -> Follow
+buildFollow target (Graph nodes parentsOf) =
   Follow
-    { followKnown = Map.keysSet graph
+    { followKnown = Map.keysSet nodes
     , followEnter = closure Set.empty starts
     }
   where
-    reverseEdges :: Map TypeRep [TypeRep]
-    reverseEdges =
-      Map.fromListWith (<>) [(boxKey f, [t]) | (t, Fields fs) <- Map.toList graph, f <- fs]
-
     starts :: [TypeRep]
-    starts = target : [t | (t, Opaque) <- Map.toList graph]
+    starts = target : [t | (t, Opaque) <- Map.toList nodes]
 
     -- Every type with a path to a start, excluding a start that only
     -- reaches itself through no edges.
     closure :: Set TypeRep -> [TypeRep] -> Set TypeRep
     closure seen [] = seen
     closure seen (t : ts) =
-      let parents = Map.findWithDefault [] t reverseEdges
+      let parents = maybe [] Set.toList $ Map.lookup t parentsOf
           new = filter (`Set.notMember` seen) parents
           seen' = foldr Set.insert seen new
-          opaqueSelf = case Map.lookup t graph of
+          opaqueSelf = case Map.lookup t nodes of
             Just Opaque -> Set.insert t
             _ -> id
        in closure (opaqueSelf seen') (new <> ts)
@@ -321,6 +335,13 @@ buildFollow target graph =
 {-# NOINLINE followCache #-}
 followCache :: IORef (Map (TypeRep, TypeRep) Follow)
 followCache = unsafePerformIO $ newIORef Map.empty
+
+-- | The type graph explored so far, shared by all oracles. Whether a type
+-- may contain another does not depend on where the traversal started, so
+-- the graph only grows.
+{-# NOINLINE graphCache #-}
+graphCache :: IORef Graph
+graphCache = unsafePerformIO $ newIORef emptyGraph
 
 -- | The oracle for finding @to@ inside @from@. Built once per pair of types
 -- and shared by all threads.
@@ -333,13 +354,16 @@ targetFollow = TargetFollow (R.typeRep @to) follow
       case cached of
         Just f -> pure f
         Nothing -> do
-          let graph = explore [DataBox (Proxy :: Proxy from), DataBox (Proxy :: Proxy to)]
+          known <- readIORef graphCache
+          let graph = exploreFrom known [DataBox (Proxy :: Proxy from), DataBox (Proxy :: Proxy to)]
               f = buildFollow (snd key) graph
           _ <- evaluate $ Set.size (followEnter f)
+          atomicModifyIORef'_ graphCache (`unionGraph` graph)
           atomicModifyIORef'_ followCache $ Map.insert key f
           pure f
 
 -- | The types reachable from @a@ that cannot be analysed and so are always
 -- entered. Used to check that no common type defeats the pruning.
 opaqueTypes :: forall a. Data a => Proxy a -> [String]
-opaqueTypes p = [show t | (t, Opaque) <- Map.toList $ explore [DataBox p]]
+opaqueTypes p = case explore [DataBox p] of
+  Graph nodes _ -> [show t | (t, Opaque) <- Map.toList nodes]
