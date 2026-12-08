@@ -16,6 +16,8 @@ import Data.List.NonEmpty qualified as NE
 import Data.List.Extra
 import Data.Maybe
 import Data.Functor
+import Data.Set (Set)
+import Data.Set qualified as Set
 import GHC.All(CppFlags(..))
 import GHC.LanguageExtensions.Type
 import Language.Haskell.GhclibParserEx.GHC.Driver.Session as GhclibParserEx
@@ -263,6 +265,23 @@ resolveFile cmd = getFile (toPredicate $ cmdIgnoreGlob cmd) (cmdPath cmd) (cmdEx
         cleanup x = x
 
 
+-- | The files under a directory, as 'listFilesInside' lists them (sorted,
+--   each directory's files before its subdirectories), entering only the
+--   directories the predicate accepts. Symbolic links are followed, except to
+--   a directory that is already being listed, which would never end (#1443).
+listFilesAcyclic :: (FilePath -> Bool) -> FilePath -> IO [FilePath]
+listFilesAcyclic enter = go Set.empty
+    where
+        go :: Set FilePath -> FilePath -> IO [FilePath]
+        go ancestors dir
+            | not $ enter $ dropTrailingPathSeparator dir = pure []
+            | otherwise = do
+                canonical <- canonicalizePath dir
+                if canonical `Set.member` ancestors then pure [] else do
+                    (dirs, files) <- partitionM doesDirectoryExist =<< listContents dir
+                    rest <- concatMapM (go $ Set.insert canonical ancestors) dirs
+                    pure $ files ++ rest
+
 getFile :: (FilePath -> Bool) -> [FilePath] -> [String] -> Maybe FilePath -> FilePath -> IO [FilePath]
 getFile _ path _ (Just tmpfile) "-" =
     -- make sure we don't reencode any Unicode
@@ -275,7 +294,7 @@ getFile ignore (p:ath) exts t file = do
         let ignoredDirectories = ["dist", "dist-newstyle"]
             avoidDir x = let y = takeFileName x in "_" `isPrefixOf` y || ("." `isPrefixOf` y && not (all (== '.') y)) || y `elem` ignoredDirectories || ignore x
             avoidFile x = let y = takeFileName x in "." `isPrefixOf` y || ignore x
-        xs <- listFilesInside (pure . not . avoidDir) $ p <\> file
+        xs <- listFilesAcyclic (not . avoidDir) $ p <\> file
         pure [x | x <- xs, drop1 (takeExtension x) `elem` exts, not $ avoidFile x]
      else do
         isFil <- doesFileExist $ p <\> file

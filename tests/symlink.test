@@ -1,0 +1,17 @@
+---------------------------------------------------------------------
+RUN tests/symlink
+FILE tests/symlink/Main.hs
+main = print $ id 1
+LINK tests/symlink/self .
+LINK tests/symlink/other ../symlink-other
+FILE tests/symlink-other/Other.hs
+main = print $ head [1]
+OUTPUT
+tests/symlink/Main.hs:1:16-19: Warning: Redundant id
+Found:
+  id 1
+Perhaps:
+  1
+
+tests/symlink/other/Other.hs:1:16-23: Warning: Evaluate
+**
