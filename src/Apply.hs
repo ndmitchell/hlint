@@ -6,6 +6,7 @@ import Control.Applicative
 import Data.Monoid
 import GHC.All
 import Hint.All
+import Hint.Semantics
 import GHC.Util
 import Data.Generics.Uniplate.DataOnly
 import Idea
@@ -53,7 +54,7 @@ applyHints cs = applyHintsReal $ map SettingClassify cs
 
 applyHintsReal :: [Setting] -> Hint -> [ModuleEx] -> [Idea]
 applyHintsReal settings hints_ ms = concat $
-    [ map (classify classifiers . removeRequiresExtensionNotes m) $
+    [ map (classify classifiers . removeRequiresExtensionNotes m) $ filter (sound m) $
         order [] (hintModule hints settings nm m) `merge`
         concat [order (maybeToList $ declName d) $ decHints d | d <- hsmodDecls $ unLoc $ ghcModule m]
     | (nm,m) <- mns
@@ -69,6 +70,13 @@ applyHintsReal settings hints_ ms = concat $
         mns = map (\x -> (scopeCreate (unLoc $ ghcModule x), x)) ms
         hints = (if length ms <= 1 then noModules else id) hints_
         noModules h = h{hintModules = \_ _ -> []} `mappend` mempty{hintModule = \s a b -> hintModules h s [(a,b)]}
+
+-- | Drop the ideas that the module's extensions make wrong (see "Hint.Semantics").
+sound :: ModuleEx -> Idea -> Bool
+sound m = \i -> ideaHint i `notElem` unsound
+    where
+        unsound = [h | strictOn m, h <- unsoundUnderStrict] ++
+                  [h | rebindableSyntaxOn m, h <- unsoundUnderRebindableSyntax]
 
 -- If the hint has said you RequiresExtension Foo, but Foo is enabled, drop the note
 removeRequiresExtensionNotes :: ModuleEx -> Idea -> Idea
