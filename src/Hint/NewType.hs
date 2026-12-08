@@ -37,13 +37,21 @@ newtype instance Foo Int = Bar Bool deriving (Show, Eq) --
 newtype instance Foo Int = Bar {field :: Bool} deriving Show --
 newtype instance Foo Int = Bar {field :: Bool} deriving stock Show
 {-# LANGUAGE RankNTypes #-}; data instance Foo Int = forall a. Show a => Foo a
+data Foo = Foo Int -- @Note decreases laziness
+data Foo = Foo !Int -- @NoNote
+{-# LANGUAGE StrictData #-}; data Foo = Foo Int -- @NoNote
+{-# LANGUAGE Strict #-}; data Foo = Foo Int -- @NoNote
+{-# LANGUAGE StrictData #-}; data Foo = Foo ~Int -- @Note decreases laziness
+{-# LANGUAGE StrictData, NoStrictData #-}; data Foo = Foo Int -- @Note decreases laziness
 </TEST>
 -}
 module Hint.NewType (newtypeHint) where
 
-import Hint.Type (Idea, DeclHint, Note(DecreasesLaziness), ideaNote, ignoreNoSuggestion, suggestN)
+import Hint.Type (Idea, DeclHint, ModuleEx, Note(DecreasesLaziness), ideaNote, ignoreNoSuggestion, suggestN, modComments, firstDeclComments)
+import GHC.Util (languagePragmas, pragmas)
 
 import Data.List (isSuffixOf)
+import Data.List.Extra (unsnoc)
 import GHC.Hs.Decls
 import GHC.Hs
 import GHC.Types.SrcLoc
@@ -51,14 +59,27 @@ import Data.Generics.Uniplate.Data
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 
 newtypeHint :: DeclHint
-newtypeHint _ _ x = newtypeHintDecl x ++ newTypeDerivingStrategiesHintDecl x
+newtypeHint _ modu = \x -> newtypeHintDecl strictFields x ++ newTypeDerivingStrategiesHintDecl x
+    where strictFields = strictDataOn modu
 
-newtypeHintDecl :: LHsDecl GhcPs -> [Idea]
-newtypeHintDecl old
+-- | Whether the module's pragmas turn on @StrictData@, directly or through
+--   @Strict@, so that fields are strict unless marked @~@ (#285).
+strictDataOn :: ModuleEx -> Bool
+strictDataOn modu = maybe False ((/= "NoStrictData") . snd) $ unsnoc
+    [x | x <- exts, x `elem` ["StrictData", "NoStrictData", "Strict"]]
+    where
+        -- Comments appearing without a line-break before the first
+        -- declaration are associated with the declaration, so look there too.
+        exts = concatMap snd $ languagePragmas $ pragmas (modComments modu) ++ pragmas (firstDeclComments modu)
+
+newtypeHintDecl :: Bool -> LHsDecl GhcPs -> [Idea]
+newtypeHintDecl strictFields old
     | Just WarnNewtype{newDecl, insideType} <- singleSimpleField old
     = [(suggestN "Use newtype instead of data" (reLoc old) (reLoc newDecl))
-            {ideaNote = [DecreasesLaziness | warnBang insideType]}]
-newtypeHintDecl _ = []
+            {ideaNote = [DecreasesLaziness | lazyField insideType]}]
+    where
+        lazyField = if strictFields then explicitlyLazy else warnBang
+newtypeHintDecl _ _ = []
 
 newTypeDerivingStrategiesHintDecl :: LHsDecl GhcPs -> [Idea]
 newTypeDerivingStrategiesHintDecl decl@(L _ (TyClD _ (DataDecl _ _ _ _ dataDef))) =
@@ -153,6 +174,11 @@ isHashy x = or ["#" `isSuffixOf` unsafePrettyPrint v | v@HsTyVar{} <- universe x
 warnBang :: HsType GhcPs -> Bool
 warnBang (HsBangTy _ (HsBang _ SrcStrict) _) = False
 warnBang _ = True
+
+-- | A field marked lazy with @~@, the only lazy field under @StrictData@.
+explicitlyLazy :: HsType GhcPs -> Bool
+explicitlyLazy (HsBangTy _ (HsBang _ SrcLazy) _) = True
+explicitlyLazy _ = False
 
 emptyOrNoContext :: Maybe (LHsContext GhcPs) -> Bool
 emptyOrNoContext Nothing = True

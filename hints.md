@@ -1134,17 +1134,17 @@ Suggestion:
 <td>
 Example: 
 <code>
-data instance Foo Int = Bar {field :: Bool}
+{-# LANGUAGE StrictData, NoStrictData #-}; data Foo = Foo Int
 </code>
 <br>
 Found:
 <code>
-data instance Foo Int = Bar {field :: Bool}
+data Foo = Foo Int
 </code>
 <br>
 Suggestion:
 <code>
-newtype instance Foo Int = Bar {field :: Bool}
+newtype Foo = Foo Int
 </code>
 <br>
 Does not support refactoring.
