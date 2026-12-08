@@ -13,6 +13,7 @@ module GHC.Util.HsExpr (
   , replaceBranches
   , needBracketOld, transformBracketOld, fromParen1
   , allowLeftSection, allowRightSection
+  , astEqExpr
 ) where
 
 import GHC.Hs
@@ -211,10 +212,10 @@ niceLambdaR parent = go
         factor (L _ (HsApp _ ini lst)) | view lst == Var_ x = Just (ini, [ini])
         factor (L _ (HsApp _ ini lst)) | Just (z, ss) <- factor lst
           = let r = niceDotApp ini z
-            in if astEq r z then Just (r, ss) else Just (r, ini : ss)
+            in if astEqExpr r z then Just (r, ss) else Just (r, ini : ss)
         factor (L _ (OpApp _ y op (factor -> Just (z, ss))))| isDol op
           = let r = niceDotApp y z
-            in if astEq r z then Just (r, ss) else Just (r, y : ss)
+            in if astEqExpr r z then Just (r, ss) else Just (r, y : ss)
         factor (L _ (HsPar _ y@(L _ HsApp{}))) = factor y
         factor _ = Nothing
         mkRefact :: [LHsExpr GhcPs] -> R.SrcSpan -> Refactoring R.SrcSpan
@@ -332,3 +333,21 @@ descendBracketOld op x = (descendIndex g1 x, descendIndex' g2 x)
 
 fromParen1 :: LHsExpr GhcPs -> LHsExpr GhcPs
 fromParen1 x = fromMaybe x $ remParen x
+
+-- | 'astEq' for expressions, without printing the expressions when they
+-- certainly differ. 'astEq' prints each tree, with every constructor and
+-- the text of every name, and compares the text. Two expressions with a
+-- different constructor, a different number of expressions inside, or a
+-- variable with different text at the same place print differently.
+astEqExpr :: LHsExpr GhcPs -> LHsExpr GhcPs -> Bool
+astEqExpr a b = not (surelyDifferent a b) && astEq a b
+
+surelyDifferent :: LHsExpr GhcPs -> LHsExpr GhcPs -> Bool
+surelyDifferent a@(L _ x) b@(L _ y) =
+    toConstr x /= toConstr y || differentNames || length inA /= length inB || or (zipWith surelyDifferent inA inB)
+    where
+        differentNames = case (x, y) of
+            (HsVar _ (L _ n), HsVar _ (L _ m)) -> occNameFS (rdrNameOcc n) /= occNameFS (rdrNameOcc m)
+            _ -> False
+        inA = children a
+        inB = children b
