@@ -32,7 +32,11 @@ foo = [x + 1 | x <- [1..10], let q = even 1, q] -- [x + 1 | let q = even 1, q, x
 foo = [fooValue | Foo{..} <- y, fooField]
 issue619 = [pkgJobs | Pkg{pkgGpd, pkgJobs} <- pkgs, not $ null $ C.condTestSuites pkgGpd]
 {-# LANGUAGE MonadComprehensions #-}\
-foo = [x | False, x <- [1 .. 10]] -- []
+foo = [x | False, x <- [1 .. 10]]
+{-# LANGUAGE MonadComprehensions #-}\
+foo = [x | True]
+{-# LANGUAGE MonadComprehensions #-}\
+foo = [x | True, x <- xs] -- [x | x <- xs]
 foo = [_ | x <- _, let _ = A{x}]
 issue1039 = foo (map f [1 | _ <- []]) -- [f 1 | _ <- []]
 {-# LANGUAGE OverloadedLists #-} \
@@ -102,6 +106,8 @@ listComp o@(view -> App2 mp f (L _ (HsDo _ MonadComp (L _ stmts)))) =
   listCompCheckMap o mp f MonadComp stmts
 listComp _ = []
 
+-- | In a monad comprehension, removing every qualifier would leave a list
+--   literal, which is not the same monad (#1261), so a qualifier is kept.
 listCompCheckGuards :: LHsExpr GhcPs -> HsDoFlavour -> [ExprLStmt GhcPs] -> [Idea]
 listCompCheckGuards o ctx stmts =
   let revs = NE.reverse $ NE.fromList stmts
@@ -110,19 +116,24 @@ listCompCheckGuards o ctx stmts =
   list_comp_aux e xs
   where
     list_comp_aux e xs
-      | "False" `elem` cons =  [suggest "Short-circuited list comprehension" (reLoc o) (reLoc o') (suggestExpr o o')]
-      | "True" `elem` cons = [suggest "Redundant True guards" (reLoc o) (reLoc o2) (suggestExpr o o2)]
+      | "False" `elem` cons = [suggest "Short-circuited list comprehension" (reLoc o) (reLoc o') (suggestExpr o o') | not keepQualifier]
+      | "True" `elem` cons = [suggest "Redundant True guards" (reLoc o) (reLoc o2) (suggestExpr o o2) | not keepQualifier || notNull remaining]
       | not (astListEq xs ys) = [suggest "Move guards forward" (reLoc o) (reLoc o3) (suggestExpr o o3)]
       | otherwise = []
       where
         ys = moveGuardsForward xs
         o' = noLocA $ ExplicitList noAnn []
-        o2 = noLocA $ HsDo noAnn ctx (noLocA (filter ((/= Just "True") . qualCon) xs ++ [e]))
+        remaining = filter ((/= Just "True") . qualCon) xs
+        o2 = noLocA $ HsDo noAnn ctx (noLocA (remaining ++ [e]))
         o3 = noLocA $ HsDo noAnn ctx (noLocA $ ys ++ [e])
         cons = mapMaybe qualCon xs
         qualCon :: ExprLStmt GhcPs -> Maybe String
         qualCon (L _ (BodyStmt _ (L _ (HsVar _ (L _ x))) _ _)) = Just (occNameStr x)
         qualCon _ = Nothing
+
+    keepQualifier = case ctx of
+        MonadComp -> True
+        _ -> False
 
 listCompCheckMap ::
   LHsExpr GhcPs -> LHsExpr GhcPs -> LHsExpr GhcPs -> HsDoFlavour -> [ExprLStmt GhcPs] -> [Idea]
