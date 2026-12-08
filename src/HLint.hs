@@ -170,7 +170,7 @@ runHints :: [String] -> [Setting] -> Cmd -> IO [Idea]
 runHints args settings cmd@CmdMain{..} =
     withNumCapabilities cmdThreads $ do
         let outStrLn = whenNormal . putStrLn
-        ideas <- filterIdeas <$> getIdeas cmd settings
+        ideas <- getIdeas cmd settings keep
         if cmdJson then
             putStrLn $ showIdeasJson ideas
          else if cmdCC then
@@ -193,18 +193,21 @@ runHints args settings cmd@CmdMain{..} =
         | cmdShowAll = []
         | cmdIgnoreSuggestions = [Ignore, Suggestion]
         | otherwise = [Ignore]
-    filterIdeas = filter (\i -> ideaSeverity i `notElem` filteredSeverities)
+    keep i = ideaSeverity i `notElem` filteredSeverities && (null cmdOnly || ideaHint i `elem` cmdOnly)
 
-getIdeas :: Cmd -> [Setting] -> IO [Idea]
-getIdeas cmd@CmdMain{..} settings = do
+-- | The ideas to report for every file. Each file's ideas are filtered and
+--   fully evaluated by the thread that linted it, so that thread does all the
+--   work and the file's syntax tree can be freed straight away.
+getIdeas :: Cmd -> [Setting] -> (Idea -> Bool) -> IO [Idea]
+getIdeas cmd@CmdMain{..} settings keep = do
     settings <- pure $ settings ++ map (Builtin . fst) builtinHints
     let flags = cmdParseFlags cmd
-    ideas <- if cmdCross
-        then applyHintFiles flags settings cmdFiles
-        else concat <$> parallel cmdThreads [evaluateList =<< applyHintFile flags settings x Nothing | x <- cmdFiles]
-    pure $ if not (null cmdOnly)
-        then [i | i <- ideas, ideaHint i `elem` cmdOnly]
-        else ideas
+    if cmdCross
+        then filter keep <$> applyHintFiles flags settings cmdFiles
+        else concat <$> parallel cmdThreads [finish =<< applyHintFile flags settings x Nothing | x <- cmdFiles]
+    where
+        finish :: [Idea] -> IO [Idea]
+        finish = mapM (evaluate . forceIdea) . filter keep
 
 -- #746: run refactor even if no hint, which ensures consistent output
 -- whether there are hints or not.
@@ -240,8 +243,3 @@ handleReporting showideas cmd@CmdMain{..} = do
         formatOutput :: Int -> String -> String
         formatOutput number name =
             if number == 0 then "No " ++ name ++ "s" else show number ++ " " ++ name ++ ['s' | number/=1]
-
-evaluateList :: [a] -> IO [a]
-evaluateList xs = do
-    evaluate $ length xs
-    pure xs
