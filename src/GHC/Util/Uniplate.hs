@@ -1,4 +1,5 @@
 {-# LANGUAGE AllowAmbiguousTypes #-}
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE ImportQualifiedPost #-}
@@ -47,7 +48,11 @@ module GHC.Util.Uniplate
   ) where
 
 import Control.Exception (SomeException, evaluate, try)
+import Control.Monad (forM_)
+import Control.Monad.Primitive (PrimMonad, PrimState)
+import Control.Monad.ST (runST)
 import Control.Monad.Trans.State.Strict (evalState, state)
+import Data.Bits ((.&.))
 import Data.Data
 import Data.IORef
 import Data.Either.Extra (fromRight)
@@ -56,24 +61,28 @@ import Data.List.Extra (drop1, zipFrom)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
+import Data.Primitive.PrimArray
 import Data.Set qualified as Set
+import Data.Word (Word64, Word8)
+import GHC.Fingerprint (Fingerprint (..))
 import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
 import Type.Reflection qualified as R
+import Type.Reflection.Unsafe qualified as RU
 
 ---------------------------------------------------------------------
 -- OPERATIONS
 
 -- | The value and all its substructures of the same type, in pre-order.
 universe :: forall a. Data a => a -> [a]
-universe x = go x []
+universe x = reverse $ go x []
   where
     tf = targetFollow @a @a
     go :: a -> [a] -> [a]
-    go y acc = y : gmapQr (.) id (foldTargets tf go) y acc
+    go y acc = collectFields tf go y (y : acc)
 
 -- | The maximal substructures of the same type, excluding the value itself.
 children :: forall a. Data a => a -> [a]
-children x = gmapQr (.) id (foldTargets (targetFollow @a @a) (:)) x []
+children x = reverse $ collectFields (targetFollow @a @a) (:) x []
 
 -- | Apply a function to each child.
 descend :: forall a. Data a => (a -> a) -> a -> a
@@ -124,16 +133,16 @@ para op x = op x $ fmap (para op) (children x)
 
 -- | All substructures of type @to@, in pre-order.
 universeBi :: forall from to. (Data from, Data to) => from -> [to]
-universeBi x = foldTargets (targetFollow @from @to) go x []
+universeBi x = reverse $ collectTargets (targetFollow @from @to) go x []
   where
     tf = targetFollow @to @to
     go :: to -> [to] -> [to]
-    go y acc = y : gmapQr (.) id (foldTargets tf go) y acc
+    go y acc = collectFields tf go y (y : acc)
 
 -- | The maximal substructures of type @to@. A value of type @to@ is its own
 -- only result.
 childrenBi :: forall from to. (Data from, Data to) => from -> [to]
-childrenBi x = foldTargets (targetFollow @from @to) (:) x []
+childrenBi x = reverse $ collectTargets (targetFollow @from @to) (:) x []
 
 descendBi :: forall from to. (Data from, Data to) => (to -> to) -> from -> from
 descendBi = mapTargets (targetFollow @from @to)
@@ -153,16 +162,33 @@ transformBiM f = descendBiM (transformM f)
 -- | What to look for and which types may contain it.
 data TargetFollow to = TargetFollow !(R.TypeRep to) !Follow
 
--- | Fold over the maximal substructures of type @to@, left to right.
-foldTargets :: forall to r d. Data d => TargetFollow to -> (to -> r -> r) -> d -> r -> r
-foldTargets (TargetFollow tr follow) f = go
+-- | Collect from the maximal substructures of type @to@, strictly and in
+-- reverse: the result of the last one ends up first. The list operations
+-- reverse the result once at the end.
+--
+-- Folding with a @newtype@ accumulator allocates nothing per field visited,
+-- where a lazy right fold ('gmapQr') allocates a closure for every field,
+-- including the many exact-print annotations that are skipped straight away.
+collectTargets :: forall to r d. Data d => TargetFollow to -> (to -> r -> r) -> d -> r -> r
+collectTargets (TargetFollow tr follow) f = go
   where
     go :: forall e. Data e => e -> r -> r
-    go x acc = case R.eqTypeRep (R.typeOf x) tr of
+    go x !acc = case R.eqTypeRep (R.typeOf x) tr of
       Just R.HRefl -> f x acc
       Nothing
-        | follows follow (R.SomeTypeRep $ R.typeOf x) -> gmapQr (.) id go x acc
+        | follows follow (typedFingerprint $ R.typeOf x) -> unAcc $ gfoldl (step go) (const $ Acc acc) x
         | otherwise -> acc
+
+-- | 'collectTargets' over the fields of a value, without looking at the
+-- value itself.
+collectFields :: forall to r d. Data d => TargetFollow to -> (to -> r -> r) -> d -> r -> r
+collectFields tf f x acc = unAcc $ gfoldl (step $ collectTargets tf f) (const $ Acc acc) x
+
+newtype Acc r a = Acc {unAcc :: r}
+
+step :: Data d => (forall e. Data e => e -> r -> r) -> Acc r (d -> b) -> d -> Acc r b
+step go (Acc acc) y = let !acc' = go y acc in Acc acc'
+{-# INLINE step #-}
 
 -- | Replace the maximal substructures of type @to@.
 mapTargets :: forall to d. Data d => TargetFollow to -> (to -> to) -> d -> d
@@ -172,7 +198,7 @@ mapTargets (TargetFollow tr follow) f = go
     go x = case R.eqTypeRep (R.typeOf x) tr of
       Just R.HRefl -> f x
       Nothing
-        | follows follow (R.SomeTypeRep $ R.typeOf x) -> gmapT go x
+        | follows follow (typedFingerprint $ R.typeOf x) -> gmapT go x
         | otherwise -> x
 
 mapTargetsM :: forall to d m. (Data d, Monad m) => TargetFollow to -> (to -> m to) -> d -> m d
@@ -182,7 +208,7 @@ mapTargetsM (TargetFollow tr follow) f = go
     go x = case R.eqTypeRep (R.typeOf x) tr of
       Just R.HRefl -> f x
       Nothing
-        | follows follow (R.SomeTypeRep $ R.typeOf x) -> gmapM go x
+        | follows follow (typedFingerprint $ R.typeOf x) -> gmapM go x
         | otherwise -> pure x
 
 ---------------------------------------------------------------------
@@ -201,17 +227,55 @@ data Node
   = Fields [DataBox]
   | Opaque
 
--- | Which types to enter when looking for one type. Types that the graph
--- does not know, which can only appear inside opaque values, are entered.
-data Follow = Follow
-  { followKnown :: !(Set TypeRep)
-    -- ^ Every type explored when the oracle was built.
-  , followEnter :: !(Set TypeRep)
-    -- ^ The known types that may contain the target.
-  }
+-- | Which types to enter when looking for one type: for every explored
+-- type, whether it may contain the target. Types that the graph does not
+-- know, which can only appear inside opaque values, are entered.
+--
+-- This is consulted for every child of every node visited, so it is an
+-- open-addressing hash table on the type's fingerprint: usually one or two
+-- reads from flat arrays.
+--
+-- The fields are the mask for slot numbers, the two words of each slot's
+-- fingerprint, and each slot's value: 0 when empty, 1 to enter, 2 to skip.
+data Follow = Follow !Int !(PrimArray Word64) !(PrimArray Word8)
 
-follows :: Follow -> TypeRep -> Bool
-follows f k = Set.member k (followEnter f) || not (Set.member k $ followKnown f)
+mkFollow :: Set TypeRep -> Set TypeRep -> Follow
+mkFollow known enter = runST $ do
+  keys <- newPrimArray (2 * size)
+  values <- newPrimArray size
+  setPrimArray keys 0 (2 * size) 0
+  setPrimArray values 0 size 0
+  forM_ (Set.toList known) $ \t -> do
+    let Fingerprint hi lo = typeRepFingerprint t
+    slot <- freeSlot values (fromIntegral hi .&. mask)
+    writePrimArray keys (2 * slot) hi
+    writePrimArray keys (2 * slot + 1) lo
+    writePrimArray values slot (if t `Set.member` enter then 1 else 2)
+  Follow mask <$> unsafeFreezePrimArray keys <*> unsafeFreezePrimArray values
+  where
+    -- A power of two with at least half the slots empty.
+    size = until (>= 2 * max 1 (Set.size known)) (* 2) 16
+    mask = size - 1
+
+    freeSlot :: PrimMonad m => MutablePrimArray (PrimState m) Word8 -> Int -> m Int
+    freeSlot values i = do
+      v <- readPrimArray values i
+      if v == 0 then pure i else freeSlot values ((i + 1) .&. mask)
+
+-- | Whether to enter a value whose type has this fingerprint.
+follows :: Follow -> Fingerprint -> Bool
+follows (Follow mask keys values) (Fingerprint hi lo) = probe (fromIntegral hi .&. mask)
+  where
+    probe i = case indexPrimArray values i of
+      0 -> True
+      v
+        | indexPrimArray keys (2 * i) == hi && indexPrimArray keys (2 * i + 1) == lo -> v == 1
+        | otherwise -> probe ((i + 1) .&. mask)
+{-# INLINE follows #-}
+
+typedFingerprint :: R.TypeRep a -> Fingerprint
+typedFingerprint = RU.typeRepFingerprint
+{-# INLINE typedFingerprint #-}
 
 nodeOf :: forall a. Data a => Proxy a -> Node
 nodeOf p = unsafeDupablePerformIO $ do
@@ -307,11 +371,7 @@ exploreFrom = go
 -- | The types from which a value of the target type, or an opaque type, can
 -- be reached.
 buildFollow :: TypeRep -> Graph -> Follow
-buildFollow target (Graph nodes parentsOf) =
-  Follow
-    { followKnown = Map.keysSet nodes
-    , followEnter = closure Set.empty starts
-    }
+buildFollow target (Graph nodes parentsOf) = mkFollow (Map.keysSet nodes) (closure Set.empty starts)
   where
     starts :: [TypeRep]
     starts = target : [t | (t, Opaque) <- Map.toList nodes]
@@ -357,7 +417,7 @@ targetFollow = TargetFollow (R.typeRep @to) follow
           known <- readIORef graphCache
           let graph = exploreFrom known [DataBox (Proxy :: Proxy from), DataBox (Proxy :: Proxy to)]
               f = buildFollow (snd key) graph
-          _ <- evaluate $ Set.size (followEnter f)
+          _ <- evaluate f
           atomicModifyIORef'_ graphCache (`unionGraph` graph)
           atomicModifyIORef'_ followCache $ Map.insert key f
           pure f

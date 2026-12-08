@@ -28,7 +28,7 @@
   - name: [DerivingVia, DeriveGeneric, DataKinds]
   - {name: CPP, within: [HsColour, Config.Yaml, Test.Annotations]} # so it can be disabled to avoid GPL code
   - {name: CPP, within: CmdLine} # Don't think this one is really necessary
-  - {name: [AllowAmbiguousTypes, GADTs, TypeApplications], within: GHC.Util.Uniplate}
+  - {name: [AllowAmbiguousTypes, BangPatterns, GADTs, TypeApplications], within: GHC.Util.Uniplate}
 
 - flags:
   - default: false

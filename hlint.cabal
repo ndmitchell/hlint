@@ -82,6 +82,7 @@ library
     , file-embed
     , filepath
     , filepattern           >=0.1.1
+    , primitive
     , process
     , refact                >=0.3
     , text
