@@ -134,7 +134,7 @@ ghcFixitiesFromParseFlags = map toFixity . fixities
 
 parseModeToFlags :: ParseFlags -> DynFlags
 parseModeToFlags parseMode =
-  flip lang_set (baseLanguage parseMode) $ foldl xopt_unset (foldl' xopt_set baseDynFlags enable) disable
+  flip lang_set (baseLanguage parseMode) $ withExtensions enable disable
   where
     (enable, disable) = ghcExtensionsFromParseFlags parseMode
 
@@ -196,15 +196,15 @@ parseModuleEx flags file str = timedIO "Parse" file $ runExceptT $ do
   -- Enable/disable extensions and the extensions they imply.
       impliedEnabled = concatMap impliedEnables enable
       impliedDisabled = concatMap impliedDisables disable
-      enableDisableExts = (impliedEnabled, impliedDisabled)
+      flagsWithExts = withExtensions impliedEnabled impliedDisabled
   -- Read pragmas for the first time.
-  dynFlags <- withExceptT (parsePragmasErr str) $ ExceptT (parsePragmasIntoDynFlags baseDynFlags enableDisableExts file str)
+  dynFlags <- withExceptT (parsePragmasErr str) $ ExceptT (readPragmas flagsWithExts file str)
   dynFlags <- pure $ lang_set dynFlags $ baseLanguage flags
   -- Avoid running cpp unless CPP is enabled, see #1075.
   str <- if not (xopt Cpp dynFlags) then pure str else liftIO $ runCpp (cppFlags flags) file str
   -- If we preprocessed the file, re-read the pragmas.
   dynFlags <- if not (xopt Cpp dynFlags) then pure dynFlags
-              else withExceptT (parsePragmasErr str) $ ExceptT (parsePragmasIntoDynFlags baseDynFlags enableDisableExts file str)
+              else withExceptT (parsePragmasErr str) $ ExceptT (readPragmas flagsWithExts file str)
   dynFlags <- pure $ lang_set dynFlags $ baseLanguage flags
   -- Done with pragmas. Proceed to parsing.
   case fileToModule file str dynFlags of
