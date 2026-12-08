@@ -57,6 +57,7 @@ import Refact.Types qualified as R
 import GHC.Hs
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText
+import GHC.Types.Name.Occurrence (occNameString)
 import GHC.Types.Name.Reader
 import GHC.Data.FastString
 import GHC.Builtin.Types
@@ -263,11 +264,6 @@ useCons False (view -> App2 op x y) | varToStr op == "++"
     gen x = noLocA . OpApp noExtField x (noLocA (HsVar noExtField  (noLocA consDataCon_RDR)))
 useCons _ _ = Nothing
 
-typeListChar :: LHsType GhcPs
-typeListChar =
-  noLocA $ HsListTy noAnn
-    (noLocA (HsTyVar noAnn NotPromoted (noLocA (mkVarUnqual (fsLit "Char")))))
-
 typeString :: LHsType GhcPs
 typeString =
   noLocA $ HsTyVar noAnn NotPromoted (noLocA (mkVarUnqual (fsLit "String")))
@@ -285,5 +281,12 @@ stringType (L _ x) = case x of
     g :: LHsType GhcPs -> [Idea]
     g e@(fromTyParen -> x) = [ignore "Use String" (reLoc x) (reLoc (transform f x))
                               rs | not . null $ rs]
-      where f x = if astEq x typeListChar then typeString else x
-            rs = [Replace Type (toSSA t) [] (unsafePrettyPrint typeString) | t <- universe x, astEq t typeListChar]
+      where f x = if isListChar x then typeString else x
+            rs = [Replace Type (toSSA t) [] (unsafePrettyPrint typeString) | t <- universe x, isListChar t]
+
+-- | Whether a type is @[Char]@. This is what comparing with 'astEq' against
+--   @[Char]@ finds, without rendering both types: 'astEq' ignores locations
+--   and annotations, and shows a name by its text alone.
+isListChar :: LHsType GhcPs -> Bool
+isListChar (L _ (HsListTy _ (L _ (HsTyVar _ NotPromoted (L _ (Unqual name)))))) = occNameString name == "Char"
+isListChar _ = False
