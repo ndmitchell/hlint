@@ -19,6 +19,7 @@ import System.IO.Extra
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import Data.ByteString qualified as BS
 import Data.Char
+import System.Info (os)
 import Prelude
 import Data.Version (showVersion)
 import Paths_hlint (version)
@@ -34,17 +35,24 @@ testInputOutput main = do
         ios <- liftIO $ parseInputOutputs <$> readFile ("tests" </> file)
         forM_ (zipFrom 1 ios) $ \(i,io@InputOutput{..}) -> do
             progress
-            liftIO $ forM_ files $ \(name,contents) -> do
-                createDirectoryIfMissing True $ takeDirectory name
-                case contents of
-                    Text x -> writeFile name x
-                    Bytes x -> BS.writeFile name $ bytes x
-            checkInputOutput main io{name= "_" ++ takeBaseName file ++ "_" ++ show i}
+            -- Making a symbolic link to a directory needs privileges on Windows.
+            unless (os == "mingw32" && not (null links)) $ do
+                liftIO $ forM_ files $ \(name,contents) -> do
+                    createDirectoryIfMissing True $ takeDirectory name
+                    case contents of
+                        Text x -> writeFile name x
+                        Bytes x -> BS.writeFile name $ bytes x
+                liftIO $ forM_ links $ \(name,target) -> do
+                    createDirectoryIfMissing True $ takeDirectory name
+                    createDirectoryLink target name
+                checkInputOutput main io{name= "_" ++ takeBaseName file ++ "_" ++ show i}
+                liftIO $ mapM_ (removeDirectoryLink . fst) links
         liftIO $ mapM_ (removeFile . fst) $ concatMap files ios
 
 data InputOutput = InputOutput
     {name :: String
     ,files :: [(FilePath, Contents)]
+    ,links :: [(FilePath, FilePath)] -- ^ Symbolic links to directories, and their targets
     ,stdinFile :: Maybe FilePath -- ^ A file to give as standard input
     ,run :: [String]
     ,output :: String
@@ -66,14 +74,15 @@ bytes = BS.pack . go
 parseInputOutputs :: String -> [InputOutput]
 parseInputOutputs = f z . lines
     where
-        z = InputOutput "unknown" [] Nothing [] "" Nothing
-        interest x = any (`isPrefixOf` x) ["----","FILE","RUN","OUTPUT","EXIT","STDIN"]
+        z = InputOutput "unknown" [] [] Nothing [] "" Nothing
+        interest x = any (`isPrefixOf` x) ["----","FILE","RUN","OUTPUT","EXIT","STDIN","LINK"]
         outputTemplateVars = [ ("__VERSION__", showVersion version) ]
         substituteTemplateVars = mconcatMap (uncurry replace) outputTemplateVars
 
         f io ((stripPrefix "RUN " -> Just flags):xs) = f io{run = splitArgs flags} xs
         f io ((stripPrefix "EXIT " -> Just code):xs) = f io{exit = Just $ let i = read code in if i == 0 then ExitSuccess else ExitFailure i} xs
         f io ((stripPrefix "STDIN " -> Just file):xs) = f io{stdinFile = Just file} xs
+        f io ((stripPrefix "LINK " -> Just (word1 -> (name, target))):xs) = f io{links = links io ++ [(name, target)]} xs
         f io ((stripPrefix "FILE-BYTES " -> Just file):xs) | (str,xs) <- g xs = f io{files = files io ++ [(file,Bytes $ unlines str)]} xs
         f io ((stripPrefix "FILE " -> Just file):xs) | (str,xs) <- g xs = f io{files = files io ++ [(file,Text $ unlines str)]} xs
         f io ("OUTPUT":xs) | (str,xs) <- g xs = f io{output = unlines str} xs
