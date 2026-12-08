@@ -2225,7 +2225,7 @@ if a >= b then a else b
 <br>
 RHS:
 <code>
-max a b
+max b a
 </code>
 <br>
 </td>
@@ -2241,7 +2241,7 @@ if a >= b then b else a
 <br>
 RHS:
 <code>
-min a b
+min b a
 </code>
 <br>
 </td>
@@ -2321,7 +2321,7 @@ if a < b then a else b
 <br>
 RHS:
 <code>
-min a b
+min b a
 </code>
 <br>
 </td>
@@ -2337,7 +2337,7 @@ if a < b then b else a
 <br>
 RHS:
 <code>
-max a b
+max b a
 </code>
 <br>
 </td>
