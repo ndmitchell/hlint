@@ -41,6 +41,7 @@ not . not . x ==> x
 module Hint.Match(readMatch) where
 
 import Hint.Type (ModuleEx,Idea,idea,ideaNote,toSSA)
+import Hint.Match.Index
 
 import Util
 import Timing
@@ -65,8 +66,11 @@ import Language.Haskell.GhclibParserEx.GHC.Hs.ExtendInstances
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 
+-- | Compile the rules once. Apply the result to many declarations so the
+--   expansion of the rules and the rule index are shared.
 readMatch :: [HintRule] -> Scope -> ModuleEx -> LHsDecl GhcPs -> [Idea]
-readMatch settings = findIdeas (concatMap readRule settings)
+readMatch settings = findIdeas index
+  where index = buildRuleIndex (unextendInstances . hintRuleLHS) (concatMap readRule settings)
 
 readRule :: HintRule -> [HintRule]
 readRule m@HintRule{ hintRuleLHS=(stripLocs . unextendInstances -> hintRuleLHS)
@@ -108,12 +112,12 @@ dotVersion _ = []
 ---------------------------------------------------------------------
 -- PERFORM THE MATCHING
 
-findIdeas :: [HintRule] -> Scope -> ModuleEx -> LHsDecl GhcPs -> [Idea]
-findIdeas matches s _ decl = timed "Hint" "Match apply" $ forceList
+findIdeas :: RuleIndex HintRule -> Scope -> ModuleEx -> LHsDecl GhcPs -> [Idea]
+findIdeas index s _ decl = timed "Hint" "Match apply" $ forceList
     [ (idea (hintRuleSeverity m) (hintRuleName m) (reLoc x) (reLoc y) [r]){ideaNote=notes}
     | (name, expr) <- findDecls decl
-    , (parent,x) <- universeParentExp expr
-    , m <- matches, Just (y, tpl, notes, subst) <- [matchIdea s name m parent x]
+    , subject@Subject{subjectParent=parent, subjectExpr=x} <- subjects index expr
+    , m <- candidates index subject, Just (y, tpl, notes, subst) <- [matchIdea s name m parent x]
     , let r = R.Replace R.Expr (toSSA x) subst (unsafePrettyPrint tpl)
     ]
 
