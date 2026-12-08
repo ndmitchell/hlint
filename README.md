@@ -133,7 +133,7 @@ GHCi integration has been provided by Gwern Branwen. The integration allows runn
 
 ### Parallel Operation
 
-To run HLint on 4 processors append the flags `-j4`. HLint will usually perform fastest if n is equal to the number of physical processors, which can be done with `-j` alone.
+HLint lints files in parallel, with a thread for each processor (but never more threads than files). To run HLint on 4 processors append the flags `-j4`, and to use one thread append `-j1`. A build system that runs many copies of HLint at once may want a few threads each.
 
 If your version of GHC does not support the GHC threaded runtime then install with the command: `cabal install --flags="-threaded"`
 
