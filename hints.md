@@ -1533,18 +1533,18 @@ Does not support refactoring.
 <td>
 Example: 
 <code>
-entries = unsafePerformIO . baz $ x
+{-# INLINE entries #-}; entries = unsafePerformIO newIO
 </code>
 <br>
 Found:
 <code>
-entries = unsafePerformIO . baz $ x
+entries = unsafePerformIO newIO
 </code>
 <br>
 Suggestion:
 <pre>
 {-# NOINLINE entries #-}
-entries = unsafePerformIO . baz $ x
+entries = unsafePerformIO newIO
 </pre>
 </td>
 <td>Warning</td>

@@ -12,6 +12,8 @@ entries = x where x = unsafePerformIO $ Multimap.newIO -- {-# NOINLINE entries #
 entries = unsafePerformIO . bar
 entries = unsafePerformIO . baz $ x -- {-# NOINLINE entries #-} ; entries = unsafePerformIO . baz $ x
 entries = unsafePerformIO . baz $ x -- {-# NOINLINE entries #-} ; entries = unsafePerformIO . baz $ x
+{-# OPAQUE entries #-}; entries = unsafePerformIO newIO
+{-# INLINE entries #-}; entries = unsafePerformIO newIO -- {-# NOINLINE entries #-} ; entries = unsafePerformIO newIO
 </TEST>
 -}
 
@@ -45,6 +47,7 @@ import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 --   f = g where g = unsafePerformIO Multimap.newIO
 -- @
 -- is. We advise that such constants should have a @NOINLINE@ pragma.
+-- An @OPAQUE@ pragma also prevents inlining, so it counts too (#1705).
 unsafeHint :: DeclHint
 unsafeHint _ (ModuleEx (L _ m)) = \ld@(L loc d) ->
   [rawIdea Hint.Type.Warning "Missing NOINLINE pragma" (locA loc)
@@ -68,9 +71,13 @@ unsafeHint _ (ModuleEx (L _ m)) = \ld@(L loc d) ->
       SigD noExtField (InlineSig noAnn (noLocA (mkRdrUnqual x))
                       (InlinePragma (SourceText noInline) (NoInline (SourceText noInline)) Nothing NeverActive FunLike))
     noinline :: [OccName]
-    noinline = [q | L _(SigD _ (InlineSig _ (L _ (Unqual q))
-                                                (InlinePragma _ (NoInline (SourceText noInline)) Nothing NeverActive FunLike))
-        ) <- hsmodDecls m]
+    noinline = [q | L _ (SigD _ (InlineSig _ (L _ (Unqual q)) pragma)) <- hsmodDecls m, preventsInlining pragma]
+
+    -- Any spelling of the NOINLINE pragma, or OPAQUE.
+    preventsInlining :: InlinePragma -> Bool
+    preventsInlining (InlinePragma _ (NoInline (SourceText _)) Nothing NeverActive FunLike) = True
+    preventsInlining InlinePragma{inl_inline = Opaque _} = True
+    preventsInlining _ = False
 
 isUnsafeDecl :: HsDecl GhcPs -> Bool
 isUnsafeDecl (ValD _ FunBind {fun_matches=MG {mg_ext=FromSource,mg_alts=L _ alts}}) =
