@@ -1,0 +1,14 @@
+---------------------------------------------------------------------
+RUN -XSafe -XTrustworthy -XUnsafe tests/safe-haskell.hs
+FILE tests/safe-haskell.hs
+main = print $ id 1
+EXIT 1
+OUTPUT
+tests/safe-haskell.hs:1:16-19: Warning: Redundant id
+Found:
+  id 1
+Perhaps:
+  1
+
+1 hint
+
