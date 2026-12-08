@@ -76,6 +76,7 @@ library
     , containers
     , cpphs                 >=1.20.1
     , data-default          >=0.3
+    , deepseq
     , deriving-aeson        >=0.2
     , directory
     , extra                 >=1.7.3
