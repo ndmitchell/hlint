@@ -1,0 +1,345 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE ImportQualifiedPost #-}
+{-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
+
+-- | Generic traversals over 'Data' values with the same operations and
+-- results as "Data.Generics.Uniplate.DataOnly", but able to skip subtrees.
+--
+-- Uniplate decides whether to enter a subtree with an oracle built from the
+-- 'Data' type graph. It discovers the fields of a constructor with
+-- 'fromConstr', which builds a value whose fields are errors. On GHC's syntax
+-- tree that throws for every type with a strict field, so Uniplate builds no
+-- oracle and walks every node, including every exact-print annotation,
+-- source span and token. (Run HLint with @UNIPLATE_VERBOSE=1@ to see each
+-- lookup fail.)
+--
+-- This module finds the field types of a constructor with 'gunfold' and an
+-- accumulator that never builds a value, so strict fields do no harm. A
+-- subtree is skipped only when its type provably cannot contain the target
+-- type. Types it cannot analyse (a 'gunfold' that fails, or a 'NoRep' type
+-- not known to be a leaf) are assumed to contain anything, so the result is
+-- never smaller than a full traversal, only faster.
+module GHC.Util.Uniplate
+  ( -- * Operations on one type
+    universe
+  , children
+  , transform
+  , transformM
+  , rewrite
+  , descend
+  , descendM
+  , holes
+  , contexts
+  , para
+    -- * Operations between two types
+  , universeBi
+  , childrenBi
+  , transformBi
+  , transformBiM
+  , descendBi
+  , descendBiM
+    -- * Diagnostics
+  , opaqueTypes
+  ) where
+
+import Control.Exception (SomeException, evaluate, try)
+import Control.Monad.Trans.State.Strict (evalState, state)
+import Data.Data
+import Data.IORef
+import Data.Either.Extra (fromRight)
+import Data.IORef.Extra (atomicModifyIORef'_)
+import Data.List.Extra (drop1, zipFrom)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Set (Set)
+import Data.Set qualified as Set
+import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
+import Type.Reflection qualified as R
+
+---------------------------------------------------------------------
+-- OPERATIONS
+
+-- | The value and all its substructures of the same type, in pre-order.
+universe :: forall a. Data a => a -> [a]
+universe x = go x []
+  where
+    tf = targetFollow @a @a
+    go :: a -> [a] -> [a]
+    go y acc = y : gmapQr (.) id (foldTargets tf go) y acc
+
+-- | The maximal substructures of the same type, excluding the value itself.
+children :: forall a. Data a => a -> [a]
+children x = gmapQr (.) id (foldTargets (targetFollow @a @a) (:)) x []
+
+-- | Apply a function to each child.
+descend :: forall a. Data a => (a -> a) -> a -> a
+descend f = gmapT (mapTargets (targetFollow @a @a) f)
+
+descendM :: forall a m. (Data a, Monad m) => (a -> m a) -> a -> m a
+descendM f = gmapM (mapTargetsM (targetFollow @a @a) f)
+
+-- | Apply a function bottom-up to every substructure.
+transform :: Data a => (a -> a) -> a -> a
+transform f = g
+  where
+    g = f . descend g
+
+transformM :: (Data a, Monad m) => (a -> m a) -> a -> m a
+transformM f = g
+  where
+    g x = f =<< descendM g x
+
+-- | Rewrite bottom-up until a fixed point.
+rewrite :: Data a => (a -> Maybe a) -> a -> a
+rewrite f = transform g
+  where
+    g x = maybe x (rewrite f) (f x)
+
+-- | Each child with a function to replace it.
+holes :: forall a. Data a => a -> [(a, a -> a)]
+holes x =
+  [ (c, \c' -> rebuild $ before <> (c' : drop1 after))
+  | (i, c) <- zipFrom (0 :: Int) cs
+  , let (before, after) = splitAt i cs
+  ]
+  where
+    cs = children x
+    rebuild :: [a] -> a
+    rebuild = evalState $ gmapM (mapTargetsM (targetFollow @a @a) (const next)) x
+    next = state $ \case
+      y : ys -> (y, ys)
+      [] -> error "GHC.Util.Uniplate.holes: too few children"
+
+-- | Every substructure with a function to replace it in the whole value.
+contexts :: Data a => a -> [(a, a -> a)]
+contexts x =
+  (x, id) : [(y, ctx . context) | (child, ctx) <- holes x, (y, context) <- contexts child]
+
+para :: Data a => (a -> [r] -> r) -> a -> r
+para op x = op x $ fmap (para op) (children x)
+
+-- | All substructures of type @to@, in pre-order.
+universeBi :: forall from to. (Data from, Data to) => from -> [to]
+universeBi x = foldTargets (targetFollow @from @to) go x []
+  where
+    tf = targetFollow @to @to
+    go :: to -> [to] -> [to]
+    go y acc = y : gmapQr (.) id (foldTargets tf go) y acc
+
+-- | The maximal substructures of type @to@. A value of type @to@ is its own
+-- only result.
+childrenBi :: forall from to. (Data from, Data to) => from -> [to]
+childrenBi x = foldTargets (targetFollow @from @to) (:) x []
+
+descendBi :: forall from to. (Data from, Data to) => (to -> to) -> from -> from
+descendBi = mapTargets (targetFollow @from @to)
+
+descendBiM :: forall from to m. (Data from, Data to, Monad m) => (to -> m to) -> from -> m from
+descendBiM = mapTargetsM (targetFollow @from @to)
+
+transformBi :: (Data from, Data to) => (to -> to) -> from -> from
+transformBi f = descendBi (transform f)
+
+transformBiM :: (Data from, Data to, Monad m) => (to -> m to) -> from -> m from
+transformBiM f = descendBiM (transformM f)
+
+---------------------------------------------------------------------
+-- TRAVERSAL WORKERS
+
+-- | What to look for and which types may contain it.
+data TargetFollow to = TargetFollow !(R.TypeRep to) !Follow
+
+-- | Fold over the maximal substructures of type @to@, left to right.
+foldTargets :: forall to r d. Data d => TargetFollow to -> (to -> r -> r) -> d -> r -> r
+foldTargets (TargetFollow tr follow) f = go
+  where
+    go :: forall e. Data e => e -> r -> r
+    go x acc = case R.eqTypeRep (R.typeOf x) tr of
+      Just R.HRefl -> f x acc
+      Nothing
+        | follows follow (R.SomeTypeRep $ R.typeOf x) -> gmapQr (.) id go x acc
+        | otherwise -> acc
+
+-- | Replace the maximal substructures of type @to@.
+mapTargets :: forall to d. Data d => TargetFollow to -> (to -> to) -> d -> d
+mapTargets (TargetFollow tr follow) f = go
+  where
+    go :: forall e. Data e => e -> e
+    go x = case R.eqTypeRep (R.typeOf x) tr of
+      Just R.HRefl -> f x
+      Nothing
+        | follows follow (R.SomeTypeRep $ R.typeOf x) -> gmapT go x
+        | otherwise -> x
+
+mapTargetsM :: forall to d m. (Data d, Monad m) => TargetFollow to -> (to -> m to) -> d -> m d
+mapTargetsM (TargetFollow tr follow) f = go
+  where
+    go :: forall e. Data e => e -> m e
+    go x = case R.eqTypeRep (R.typeOf x) tr of
+      Just R.HRefl -> f x
+      Nothing
+        | follows follow (R.SomeTypeRep $ R.typeOf x) -> gmapM go x
+        | otherwise -> pure x
+
+---------------------------------------------------------------------
+-- THE TYPE GRAPH
+
+-- | A type with its 'Data' dictionary, without a value.
+data DataBox where
+  DataBox :: Data a => Proxy a -> DataBox
+
+boxKey :: DataBox -> TypeRep
+boxKey (DataBox p) = typeRep p
+
+-- | The immediate field types of every constructor of a type, or 'Opaque'
+-- when they cannot be determined.
+data Node
+  = Fields [DataBox]
+  | Opaque
+
+-- | Which types to enter when looking for one type. Types that the graph
+-- does not know, which can only appear inside opaque values, are entered.
+data Follow = Follow
+  { followKnown :: !(Set TypeRep)
+    -- ^ Every type explored when the oracle was built.
+  , followEnter :: !(Set TypeRep)
+    -- ^ The known types that may contain the target.
+  }
+
+follows :: Follow -> TypeRep -> Bool
+follows f k = Set.member k (followEnter f) || not (Set.member k $ followKnown f)
+
+nodeOf :: forall a. Data a => Proxy a -> Node
+nodeOf p = unsafeDupablePerformIO $ do
+  res <- try @SomeException . evaluate $ analyse
+  pure $ fromRight Opaque res
+  where
+    analyse :: Node
+    analyse = case dataTypeRep $ dataTypeOf (undefined :: a) of
+      AlgRep constrs -> let fs = concatMap (fieldsOf p) constrs in length fs `seq` Fields fs
+      NoRep
+        | isLeaf (typeRep p) -> Fields []
+        | otherwise -> Opaque
+      _ -> Fields []
+
+-- | The field types of one constructor, found by running 'gunfold' with an
+-- accumulator in place of the constructor.
+fieldsOf :: forall a. Data a => Proxy a -> Constr -> [DataBox]
+fieldsOf _ c = case gunfold k z c :: Collect a of Collect xs -> reverse xs
+  where
+    k :: forall b r. Data b => Collect (b -> r) -> Collect r
+    k (Collect xs) = Collect (DataBox (Proxy :: Proxy b) : xs)
+    z :: forall r. r -> Collect r
+    z _ = Collect []
+
+newtype Collect a = Collect [DataBox]
+
+-- | 'NoRep' types whose 'gfoldl' never shows any children. Treating them as
+-- leaves is what makes pruning possible: almost every node of the syntax
+-- tree contains a source span or a name.
+isLeaf :: TypeRep -> Bool
+isLeaf k = tyConName (typeRepTyCon k) `Set.member` leafTyCons
+
+leafTyCons :: Set String
+leafTyCons =
+  Set.fromList
+    [ "FastString"
+    , "RealSrcSpan"
+    , "SrcSpan"
+    , "UnhelpfulSpanReason"
+    , "BufSpan"
+    , "BufPos"
+    , "OccName"
+    , "ModuleName"
+    , "Name"
+    , "Module"
+    , "GenModule"
+    , "Unit"
+    , "GenUnit"
+    , "UnitId"
+    , "Unique"
+    , "Var"
+    , "DataCon"
+    , "TyCon"
+    , "CoercionHole"
+    , "CoAxiomRule"
+    , "ByteString"
+    , "ShortByteString"
+    , "Text"
+    ]
+
+-- | All types reachable from the given ones.
+explore :: [DataBox] -> Map TypeRep Node
+explore = go Map.empty
+  where
+    go seen [] = seen
+    go seen (b@(DataBox p) : rest)
+      | boxKey b `Map.member` seen = go seen rest
+      | otherwise =
+          let node = nodeOf p
+              next = case node of
+                Fields fs -> fs
+                Opaque -> []
+           in go (Map.insert (boxKey b) node seen) (next <> rest)
+
+-- | The types from which a value of the target type, or an opaque type, can
+-- be reached.
+buildFollow :: TypeRep -> Map TypeRep Node -> Follow
+buildFollow target graph =
+  Follow
+    { followKnown = Map.keysSet graph
+    , followEnter = closure Set.empty starts
+    }
+  where
+    reverseEdges :: Map TypeRep [TypeRep]
+    reverseEdges =
+      Map.fromListWith (<>) [(boxKey f, [t]) | (t, Fields fs) <- Map.toList graph, f <- fs]
+
+    starts :: [TypeRep]
+    starts = target : [t | (t, Opaque) <- Map.toList graph]
+
+    -- Every type with a path to a start, excluding a start that only
+    -- reaches itself through no edges.
+    closure :: Set TypeRep -> [TypeRep] -> Set TypeRep
+    closure seen [] = seen
+    closure seen (t : ts) =
+      let parents = Map.findWithDefault [] t reverseEdges
+          new = filter (`Set.notMember` seen) parents
+          seen' = foldr Set.insert seen new
+          opaqueSelf = case Map.lookup t graph of
+            Just Opaque -> Set.insert t
+            _ -> id
+       in closure (opaqueSelf seen') (new <> ts)
+
+---------------------------------------------------------------------
+-- THE ORACLE CACHE
+
+{-# NOINLINE followCache #-}
+followCache :: IORef (Map (TypeRep, TypeRep) Follow)
+followCache = unsafePerformIO $ newIORef Map.empty
+
+-- | The oracle for finding @to@ inside @from@. Built once per pair of types
+-- and shared by all threads.
+targetFollow :: forall from to. (Data from, Data to) => TargetFollow to
+targetFollow = TargetFollow (R.typeRep @to) follow
+  where
+    key = (typeRep (Proxy :: Proxy from), typeRep (Proxy :: Proxy to))
+    follow = unsafeDupablePerformIO $ do
+      cached <- Map.lookup key <$> readIORef followCache
+      case cached of
+        Just f -> pure f
+        Nothing -> do
+          let graph = explore [DataBox (Proxy :: Proxy from), DataBox (Proxy :: Proxy to)]
+              f = buildFollow (snd key) graph
+          _ <- evaluate $ Set.size (followEnter f)
+          atomicModifyIORef'_ followCache $ Map.insert key f
+          pure f
+
+-- | The types reachable from @a@ that cannot be analysed and so are always
+-- entered. Used to check that no common type defeats the pruning.
+opaqueTypes :: forall a. Data a => Proxy a -> [String]
+opaqueTypes p = [show t | (t, Opaque) <- Map.toList $ explore [DataBox p]]

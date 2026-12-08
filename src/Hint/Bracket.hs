@@ -132,7 +132,7 @@ module Hint.Bracket(bracketHint) where
 import Hint.Type(DeclHint,Idea(..),rawIdea,warn,suggest,Severity(..),toRefactSrcSpan,toSSA)
 import Data.Data
 import Data.List.Extra
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Refact.Types
 
 import GHC.Hs

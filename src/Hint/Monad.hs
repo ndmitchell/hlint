@@ -85,7 +85,7 @@ import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 import GHC.Util
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.Tuple.Extra
 import Data.Maybe
 import Data.List.Extra

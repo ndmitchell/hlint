@@ -15,7 +15,7 @@ import GHC.Data.Strict qualified
 
 import Data.Default
 import Data.Data
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 
 -- Get the 'SrcSpan' out of a value located by an 'NoCommentsLocation'
 -- (e.g. comments).

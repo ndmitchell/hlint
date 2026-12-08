@@ -21,7 +21,7 @@ import Config.Type
 import Control.Monad
 import Data.List.Extra
 import Data.Map
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Refact.Types
 
 import GHC.Types.Fixity(compareFixity)

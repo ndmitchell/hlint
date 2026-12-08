@@ -25,7 +25,7 @@ import Hint.Type(ModuHint,ModuleEx(..),Idea(..),Severity(..),warn,rawIdea,modCom
 import Config.Type
 import Util
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Set qualified as Set
 import Data.Set (Set)

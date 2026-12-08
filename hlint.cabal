@@ -143,6 +143,7 @@ library
     GHC.Util.Scope
     GHC.Util.SrcLoc
     GHC.Util.Unify
+    GHC.Util.Uniplate
     GHC.Util.View
     Hint.All
     Hint.Bracket
@@ -180,6 +181,7 @@ library
     Test.All
     Test.Annotations
     Test.InputOutput
+    Test.Traversal
     Test.Util
     Timing
     Util

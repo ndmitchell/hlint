@@ -265,7 +265,7 @@ module Hint.Extensions(extensionsHint) where
 import Hint.Type(ModuHint,rawIdea,Severity(Warning),Note(..),toSSAnc,ghcModule,modComments,firstDeclComments)
 import Extension
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Control.Monad.Extra
 import Data.Maybe
 import Data.List.Extra

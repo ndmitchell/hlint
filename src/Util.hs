@@ -12,7 +12,7 @@ import System.IO
 import System.IO.Unsafe
 import Unsafe.Coerce
 import Data.Data
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import System.FilePattern
 import Data.List.Extra
 

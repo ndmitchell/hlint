@@ -49,7 +49,7 @@ module Hint.Stutter(stutterHint) where
 import Hint.Type(DeclHint,Note(..),Severity(..),rawIdea)
 import GHC.Util(Scope,possModules,importedUnqualified)
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Prelude
 
 import GHC.Hs

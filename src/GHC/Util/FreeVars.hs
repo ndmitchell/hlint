@@ -14,7 +14,7 @@ import GHC.Types.Name
 import GHC.Hs
 import GHC.Types.SrcLoc
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.Monoid
 import Data.Semigroup
 import Data.List.Extra

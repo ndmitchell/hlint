@@ -121,7 +121,7 @@ import Data.List.Extra
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Refact.Types hiding (Match)
-import Data.Generics.Uniplate.DataOnly (universe, universeBi, transformBi)
+import GHC.Util.Uniplate (universe, universeBi, transformBi)
 
 import GHC.Types.Basic
 import GHC.Types.Fixity

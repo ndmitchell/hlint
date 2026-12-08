@@ -51,7 +51,7 @@ import Control.Monad
 import Data.Tuple.Extra
 import Data.Maybe
 import Config.Type
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 
 import GHC.Hs
 import GHC.Types.SrcLoc
