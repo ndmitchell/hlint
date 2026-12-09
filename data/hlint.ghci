@@ -1,6 +1,6 @@
 -- -*- mode: haskell; -*-
 -- Begin copied material.
--- <http://www.cs.kent.ac.uk/people/staff/cr3/toolbox/haskell/dot-squashed.ghci641>
+-- <https://web.archive.org/web/20130707175242/http://www.cs.kent.ac.uk/people/staff/cr3/toolbox/haskell/dot-squashed.ghci641>
 :{
 :def redir \varcmd -> return $
         case break Data.Char.isSpace varcmd of

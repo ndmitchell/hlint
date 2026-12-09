@@ -12,7 +12,7 @@ import Network.HTTP
 hints :: String
 hints = $(do
     let openURL x = getResponseBody =<< simpleHTTP (getRequest x)
-    let grab x = qRunIO $ fmap lines $ openURL $ "http://community.haskell.org/~ndm/darcs/hlint/data/" ++ x
+    let grab x = qRunIO $ fmap lines $ openURL $ "https://web.archive.org/web/20141004131832/http://community.haskell.org:80/~ndm/darcs/hlint/data/" ++ x
     outer <- grab "HLint.hs"
     hints <- grab "Default.hs"
     lift $ unlines $
