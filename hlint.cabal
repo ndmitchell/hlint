@@ -1,7 +1,7 @@
 cabal-version:      1.18
 build-type:         Simple
 name:               hlint
-version:            3.10
+version:            3.11
 license:            BSD3
 license-file:       LICENSE
 category:           Development
@@ -9,180 +9,196 @@ author:             Neil Mitchell <ndmitchell@gmail.com>
 maintainer:         Neil Mitchell <ndmitchell@gmail.com>
 copyright:          Neil Mitchell 2006-2026
 synopsis:           Source code suggestions
-description:
-    HLint gives suggestions on how to improve your source code.
+description:        HLint gives suggestions on how to improve your source code.
 homepage:           https://github.com/ndmitchell/hlint#readme
 bug-reports:        https://github.com/ndmitchell/hlint/issues
 data-dir:           data
 data-files:
-    hlint.yaml
-    default.yaml
-    Test.hs
-    report_template.html
-    hs-lint.el
-    hlint.1
-    hlint.ghci
-    HLint_QuickCheck.hs
-    HLint_TypeCheck.hs
+  default.yaml
+  hlint.1
+  hlint.ghci
+  hlint.yaml
+  HLint_QuickCheck.hs
+  HLint_TypeCheck.hs
+  hs-lint.el
+  report_template.html
+  Test.hs
+
 extra-source-files:
-    .hlint.yaml
-    data/*.hs
-    data/*.yaml
-    tests/*.test
-    -- These are needed because of haskell/cabal#7862
-    data/default.yaml
-    data/hlint.yaml
-    data/report_template.html
+  .hlint.yaml
+  data/*.hs
+  data/*.yaml
+  data/default.yaml
+  data/hlint.yaml
+  data/report_template.html
+  tests/*.test
+
+-- These are needed because of haskell/cabal#7862
 extra-doc-files:
-    README.md
-    CHANGES.txt
-tested-with:        GHC==9.12, GHC==9.10, GHC==9.8
+  CHANGES.txt
+  README.md
+
+tested-with:        GHC ==9.8 || ==9.10 || ==9.12
 
 source-repository head
-    type:     git
-    location: https://github.com/ndmitchell/hlint.git
+  type:     git
+  location: https://github.com/ndmitchell/hlint.git
 
 flag threaded
-    default: True
-    manual: True
-    description: Build with support for multithreaded execution
+  default:     True
+  manual:      True
+  description: Build with support for multithreaded execution
 
 flag gpl
-    default: True
-    manual: True
-    description: Use GPL libraries, specifically hscolour
+  default:     True
+  manual:      True
+  description: Use GPL libraries, specifically hscolour
 
 flag ghc-lib
-  default: True
-  manual: True
-  description: Force dependency on ghc-lib-parser even if GHC API in the ghc package is supported
+  default:     True
+  manual:      True
+  description:
+    Force dependency on ghc-lib-parser even if GHC API in the ghc package is supported
 
 flag hsyaml
-  default: False
-  manual: True
+  default:     False
+  manual:      True
   description: Use HsYAML instead of yaml
 
 library
-    default-language:   Haskell2010
+  default-language: Haskell2010
+  build-depends:
+      aeson                 >=1.3
+    , ansi-terminal         >=0.8.1
+    , base                  >=4       && <5
+    , bytestring
+    , cmdargs               >=0.10.22
+    , containers
+    , cpphs                 >=1.20.1
+    , data-default          >=0.3
+    , deriving-aeson        >=0.2
+    , directory
+    , extra                 >=1.7.3
+    , file-embed
+    , filepath
+    , filepattern           >=0.1.1
+    , process
+    , refact                >=0.3
+    , text
+    , transformers
+    , uniplate              >=1.5
+    , unordered-containers
+    , utf8-string
+    , vector
+
+  if ((!flag(ghc-lib) && impl(ghc >=9.12.1)) && impl(ghc <9.13.0))
     build-depends:
-        base == 4.*, process, filepath, directory, containers,
-        unordered-containers, vector, text, bytestring,
-        transformers,
-        file-embed,
-        utf8-string,
-        data-default >= 0.3,
-        cpphs >= 1.20.1,
-        cmdargs >= 0.10.22,
-        uniplate >= 1.5,
-        ansi-terminal >= 0.8.1,
-        extra >= 1.7.3,
-        refact >= 0.3,
-        aeson >= 1.3,
-        deriving-aeson >= 0.2,
-        filepattern >= 0.1.1
+        ghc          >=9.12 && <9.13
+      , ghc-boot
+      , ghc-boot-th
 
-    if !flag(ghc-lib) && impl(ghc >= 9.12.1) && impl(ghc < 9.13.0)
-      build-depends:
-        ghc == 9.12.*,
-        ghc-boot-th,
-        ghc-boot
-    else
-      build-depends:
-          ghc-lib-parser == 9.12.*
+  else
+    build-depends: ghc-lib-parser >=9.12 && <9.13
+
+  build-depends:    ghc-lib-parser-ex >=9.12 && <9.13
+
+  if flag(gpl)
+    build-depends: hscolour >=1.21
+
+  else
+    cpp-options: -DGPL_SCARES_ME
+
+  if flag(hsyaml)
     build-depends:
-        ghc-lib-parser-ex >= 9.12 && < 9.13
+        HsYAML        >=0.2
+      , HsYAML-aeson  >=0.2
 
-    if flag(gpl)
-        build-depends: hscolour >= 1.21
-    else
-        cpp-options: -DGPL_SCARES_ME
+    cpp-options:   -DHS_YAML
 
-    if flag(hsyaml)
-        build-depends:
-          HsYAML >= 0.2,
-          HsYAML-aeson >= 0.2
-        cpp-options: -DHS_YAML
-    else
-        build-depends: yaml >= 0.5.0
+  else
+    build-depends: yaml >=0.5.0
 
-    hs-source-dirs:     src
-    exposed-modules:
-        Language.Haskell.HLint
-    other-modules:
-        Paths_hlint
-        Apply
-        CmdLine
-        Extension
-        Fixity
-        HLint
-        HsColour
-        Idea
-        Report
-        Util
-        Parallel
-        Refact
-        Timing
-        CC
-        EmbedData
-        SARIF
-        Summary
-        Config.Compute
-        Config.Haskell
-        Config.Read
-        Config.Type
-        Config.Yaml
+  hs-source-dirs:   src
+  exposed-modules:  Language.Haskell.HLint
+  other-modules:
+    Apply
+    CC
+    CmdLine
+    Config.Compute
+    Config.Haskell
+    Config.Read
+    Config.Type
+    Config.Yaml
+    EmbedData
+    Extension
+    Fixity
+    GHC.All
+    GHC.Util
+    GHC.Util.ApiAnnotation
+    GHC.Util.Brackets
+    GHC.Util.DynFlags
+    GHC.Util.FreeVars
+    GHC.Util.HsDecl
+    GHC.Util.HsExpr
+    GHC.Util.Scope
+    GHC.Util.SrcLoc
+    GHC.Util.Unify
+    GHC.Util.View
+    Hint.All
+    Hint.Bracket
+    Hint.Comment
+    Hint.Duplicate
+    Hint.Export
+    Hint.Extensions
+    Hint.Fixities
+    Hint.Import
+    Hint.Lambda
+    Hint.List
+    Hint.ListRec
+    Hint.Match
+    Hint.Monad
+    Hint.Naming
+    Hint.Negation
+    Hint.NewType
+    Hint.NumLiteral
+    Hint.Pattern
+    Hint.Pragma
+    Hint.Restrict
+    Hint.Smell
+    Hint.Stutter
+    Hint.Type
+    Hint.Unsafe
+    HLint
+    HsColour
+    Idea
+    Parallel
+    Paths_hlint
+    Refact
+    Report
+    SARIF
+    Summary
+    Test.All
+    Test.Annotations
+    Test.InputOutput
+    Test.Util
+    Timing
+    Util
 
-        GHC.All
-        GHC.Util
-        GHC.Util.ApiAnnotation
-        GHC.Util.View
-        GHC.Util.Brackets
-        GHC.Util.DynFlags
-        GHC.Util.FreeVars
-        GHC.Util.HsDecl
-        GHC.Util.HsExpr
-        GHC.Util.SrcLoc
-        GHC.Util.Scope
-        GHC.Util.Unify
-
-        Hint.All
-        Hint.Bracket
-        Hint.Comment
-        Hint.Duplicate
-        Hint.Export
-        Hint.Extensions
-        Hint.Fixities
-        Hint.Import
-        Hint.Lambda
-        Hint.List
-        Hint.ListRec
-        Hint.Match
-        Hint.Monad
-        Hint.Naming
-        Hint.Negation
-        Hint.NewType
-        Hint.Pattern
-        Hint.Pragma
-        Hint.Restrict
-        Hint.Smell
-        Hint.Stutter
-        Hint.Type
-        Hint.Unsafe
-        Hint.NumLiteral
-        Test.All
-        Test.Annotations
-        Test.InputOutput
-        Test.Util
-    ghc-options: -Wunused-binds -Wunused-imports -Worphans -Wprepositive-qualified-module
-
+  ghc-options:
+    -Wunused-binds -Wunused-imports -Worphans
+    -Wprepositive-qualified-module
 
 executable hlint
-    default-language:   Haskell2010
-    build-depends:      base, hlint
-    main-is:            src/Main.hs
+  default-language: Haskell2010
+  build-depends:
+      base
+    , hlint
 
-    -- See https://github.com/ndmitchell/hlint/pull/1169 for benchmarks
-    -- that indicate -A32 is a good idea
-    ghc-options:        -rtsopts -with-rtsopts=-A32m
-    if flag(threaded)
-        ghc-options:    -threaded
+  main-is:          src/Main.hs
+
+  -- See https://github.com/ndmitchell/hlint/pull/1169 for benchmarks
+  -- that indicate -A32 is a good idea
+  ghc-options:      -rtsopts -with-rtsopts=-A32m
+
+  if flag(threaded)
+    ghc-options: -threaded
