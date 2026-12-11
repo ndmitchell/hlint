@@ -156,6 +156,7 @@ library
     Hint.List
     Hint.ListRec
     Hint.Match
+    Hint.Match.Index
     Hint.Monad
     Hint.Naming
     Hint.Negation
