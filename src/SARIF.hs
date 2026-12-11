@@ -165,8 +165,8 @@ toRegion Idea{ideaSpan=SrcSpan{..}, ..} =
 
 -- | URI to SARIF schema definition.
 schemaURI :: Text
-schemaURI = "https://raw.githubusercontent.com/" <>
-            "oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json"
+schemaURI = "https://docs.oasis-open.org/" <>
+            "sarif/sarif/v2.1.0/cs01/schemas/sarif-schema-2.1.0.json"
 
 -- | URI to HLint home page.
 hlintURI :: Text

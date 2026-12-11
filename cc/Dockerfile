@@ -3,7 +3,7 @@
 #############
 #
 # Please be aware of the specification as of: 
-# https://github.com/codeclimate/spec/blob/master/SPEC.md
+# https://github.com/codeclimate/platform/blob/master/spec/analyzers/SPEC.md
 #
 ############
 #

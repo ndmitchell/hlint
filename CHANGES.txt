@@ -1,10 +1,16 @@
 Changelog for HLint (* = breaking change)
     #1601, make the "Use map" foldr hint go via Data.Foldable.toList, as foldr works on any Foldable
+3.11, released 2026-12-09
+    #1678, fix `unless` rules
+    #1677, add a hint for limitting the number of explicit imports
+    #1637, add a hint for requiring type applications
     #1701, add a "Redundant module qualifier" hint, suggesting Map instead of Map.Map
     #1637, add a typeApplications option for restricted functions
-    #1660, Allow "Avoid lambda" to trigger in more cases
+    #1660, allow "Avoid lambda" to trigger in more cases
+    #1635, allow inplace refactoring of multiple files
+    #1339, add mconcat . fmap g $ xs ==> foldMap g xs
     #1659, disable f <$> (g <$> x) ==> f . g <$> x, and x <&> g <&> f ==> x <&> f . g
-3.10, released 2024-02-02
+3.10, released 2025-02-02
     #1617, hints for when x <*> y could be y, e.g. []
 *   #1594, upgrade to GHC 9.12
     #1568, add mapMaybe f (reverse x) ==> reverse (mapMaybe f x)
