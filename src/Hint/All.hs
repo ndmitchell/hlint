@@ -35,6 +35,7 @@ import Hint.NewType
 import Hint.Smell
 import Hint.NumLiteral
 import Hint.Stutter
+import Hint.Semantics
 
 -- | A list of the builtin hints wired into HLint.
 --   This list is likely to grow over time.
@@ -68,7 +69,8 @@ builtin x = case x of
     HintNegation   -> decl negationParensHint
     HintSmell      -> mempty{hintDecl=smellHint,hintModule=smellModuleHint}
     HintPattern    -> decl patternHint
-    HintMonad      -> decl monadHint
+    -- With RebindableSyntax, rewriting do blocks changes which functions run.
+    HintMonad      -> mempty{hintDecl=const $ \a b -> if rebindableSyntaxOn b then const [] else wrap . monadHint a b}
     HintExtensions -> modu extensionsHint
     HintNumLiteral -> decl numLiteralHint
     HintStutter    -> decl stutterHint
@@ -85,8 +87,14 @@ builtinHints = [(drop 4 $ show h, builtin h) | h <- enumerate]
 -- | Transform a list of 'HintBuiltin' or 'HintRule' into a 'Hint'.
 resolveHints :: [Either HintBuiltin HintRule] -> Hint
 resolveHints xs =
-  mconcat $ mempty{hintDecl=const $ readMatch rights} : map builtin (nubOrd lefts)
+  mconcat $ mempty{hintDecl=const match} : map builtin (nubOrd lefts)
   where (lefts,rights) = partitionEithers xs
+        matcher = readMatch rights
+        -- With RebindableSyntax, rules that rewrite if or do are wrong.
+        rebindableMatcher = readMatch $ filter (not . usesRebindableSyntax) rights
+        match scope m
+            | rebindableSyntaxOn m = rebindableMatcher scope m
+            | otherwise = matcher scope m
 
 -- | Transform a list of 'HintRule' into a 'Hint'.
 hintRules :: [HintRule] -> Hint
