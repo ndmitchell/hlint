@@ -661,13 +661,13 @@ a b : xs
 <td>Short-circuited list comprehension</td>
 <td>
 Example: 
-<pre>
-{-# LANGUAGE MonadComprehensions #-}
-foo = [x | False, x <- [1 .. 10]]
-</pre>
+<code>
+foo = [myexpr | False]
+</code>
+<br>
 Found:
 <code>
-[x | False, x <- [1 .. 10]]
+[myexpr | False]
 </code>
 <br>
 Suggestion:
@@ -682,18 +682,18 @@ Suggestion:
 <td>Redundant True guards</td>
 <td>
 Example: 
-<code>
-foo = [myexpr | True, a]
-</code>
-<br>
+<pre>
+{-# LANGUAGE MonadComprehensions #-}
+foo = [x | True, x <- xs]
+</pre>
 Found:
 <code>
-[myexpr | True, a]
+[x | True, x <- xs]
 </code>
 <br>
 Suggestion:
 <code>
-[myexpr | a]
+[x | x <- xs]
 </code>
 <br>
 </td>
