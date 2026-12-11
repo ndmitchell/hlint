@@ -43,7 +43,7 @@ import Refact.Types hiding (ModuleName)
 import Refact.Types qualified as R
 import Data.Tuple.Extra
 import Data.List.Extra
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.Maybe
 import Control.Applicative
 import Prelude

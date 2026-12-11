@@ -31,7 +31,7 @@ import Control.Monad.Trans.State
 import Control.Monad.Trans.Writer.CPS
 
 import Data.Data
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.List.Extra
 import Data.Tuple.Extra
 import Data.Maybe

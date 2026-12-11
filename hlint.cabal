@@ -82,6 +82,7 @@ library
     , file-embed
     , filepath
     , filepattern           >=0.1.1
+    , primitive
     , process
     , refact                >=0.3
     , text
@@ -143,6 +144,7 @@ library
     GHC.Util.Scope
     GHC.Util.SrcLoc
     GHC.Util.Unify
+    GHC.Util.Uniplate
     GHC.Util.View
     Hint.All
     Hint.Bracket
@@ -180,6 +182,7 @@ library
     Test.All
     Test.Annotations
     Test.InputOutput
+    Test.Traversal
     Test.Util
     Timing
     Util

@@ -21,7 +21,7 @@ module Hint.Unsafe(unsafeHint) where
 import Hint.Type(DeclHint,ModuleEx(..),Severity(..),rawIdea,toSSA)
 import Data.List.Extra
 import Refact.Types hiding(Match)
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 
 import GHC.Hs
 import GHC.Types.Name.Occurrence

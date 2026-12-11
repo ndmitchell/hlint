@@ -43,7 +43,7 @@ issue114 = True:[]
 module Hint.List(listHint) where
 
 import Control.Applicative
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.List.NonEmpty qualified as NE
 import Data.List.Extra
 import Data.Maybe

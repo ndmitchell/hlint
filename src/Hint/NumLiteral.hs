@@ -30,7 +30,7 @@ import GHC.Util.ApiAnnotation (extensions)
 import Data.Char (isDigit, isOctDigit, isHexDigit)
 import Data.List (intercalate)
 import Data.Set (union)
-import Data.Generics.Uniplate.DataOnly (universeBi)
+import GHC.Util.Uniplate (universeBi)
 import Refact.Types
 
 import Hint.Type (DeclHint, toSSA, modComments, firstDeclComments)

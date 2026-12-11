@@ -19,7 +19,7 @@ module Hint.Negation(negationParensHint) where
 
 import Hint.Type(DeclHint,Idea(..),rawIdea,toSSA)
 import Config.Type
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Refact.Types
 import GHC.Hs
 import GHC.Util

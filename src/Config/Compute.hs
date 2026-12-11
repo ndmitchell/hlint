@@ -8,7 +8,7 @@ import GHC.All
 import GHC.Util
 import Config.Type
 import Fixity
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import GHC.Hs hiding (Warning)
 import GHC.Types.Name.Reader
 import GHC.Types.Name

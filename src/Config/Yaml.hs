@@ -38,7 +38,7 @@ import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.ByteString.Char8 qualified as BS
 import Data.HashMap.Strict qualified as Map
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import GHC.All
 import Fixity
 import Extension

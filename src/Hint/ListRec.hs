@@ -33,7 +33,7 @@ module Hint.ListRec(listRecHint) where
 
 import Hint.Type (DeclHint, Severity(Suggestion, Warning), idea, toSSA)
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.List.Extra
 import Data.Maybe
 import Data.Either.Extra

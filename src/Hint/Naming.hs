@@ -43,7 +43,7 @@ foreign import ccall hexml_node_child :: IO ()
 module Hint.Naming(namingHint) where
 
 import Hint.Type (Idea,DeclHint,suggest,ghcModule)
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.List.Extra (nubOrd, isPrefixOf)
 import Data.List.NonEmpty (toList)
 import Data.Data
