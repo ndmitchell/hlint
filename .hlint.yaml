@@ -41,7 +41,7 @@
 
 - functions:
   - {name: unsafeInterleaveIO, within: Parallel}
-  - {name: unsafePerformIO, within: [Util.exitMessageImpure, Test.Util.ref, Timing]}
+  - {name: unsafePerformIO, within: [Util.exitMessageImpure, Test.Util.ref, Timing, GHC.Util.DynFlags]}
   - {name: unsafeCoerce, within: [Util.gzip, GHC.Util.Refact.Utils]}
   - {name: Data.List.nub, within: []}
   - {name: Data.List.nubBy, within: []}
