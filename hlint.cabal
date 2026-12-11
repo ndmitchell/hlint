@@ -179,6 +179,7 @@ library
     Summary
     Test.All
     Test.Annotations
+    Test.AstEq
     Test.InputOutput
     Test.Util
     Timing

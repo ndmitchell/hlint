@@ -1,6 +1,6 @@
 {-# LANGUAGE PatternGuards, ViewPatterns, FlexibleContexts, ScopedTypeVariables, TupleSections #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving, DeriveFunctor #-}
-{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DataKinds, GADTs, ExistentialQuantification, ImportQualifiedPost #-}
 
 module GHC.Util.Unify(
     Subst(..), fromSubst,
@@ -14,7 +14,10 @@ import Data.Generics.Uniplate.DataOnly
 import Data.Char
 import Data.Data
 import Data.List.Extra
-import Util
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Type.Reflection qualified as R
+import Unsafe.Coerce
 
 import GHC.Hs
 import GHC.Types.SrcLoc
@@ -107,52 +110,79 @@ type NameMatch = LocatedN RdrName -> LocatedN RdrName -> Bool
 
 -- | Unification, obeys the property that if @unify a b = s@, then
 -- @substitute s a = b@.
-unify' :: Data a => NameMatch -> Bool -> a -> a -> Maybe (Subst (LHsExpr GhcPs))
+--
+-- The type of the values is compared with each special type by its
+-- fingerprint. A cast of the pair @(x, y)@ would build the 'TypeRep' of the
+-- pair type, and hash it, for every field of every candidate.
+unify' :: forall a . Data a => NameMatch -> Bool -> a -> a -> Maybe (Subst (LHsExpr GhcPs))
 unify' nm root x y
-    | Just (x, y) <- cast (x, y) = unifyExp' nm root x y
-    | Just (x, y) <- cast (x, y) = unifyPat' nm x y
-    | Just (x, y) <- cast (x, y) = unifyType' nm x y
-    | Just (x, y) <- cast (x, y) = if (x :: FastString) == y then Just mempty else Nothing
-
-    -- We need some type magic to reduce this.
-    | Just (x :: EpAnn EpaLocation) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnContext) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnExplicitSum) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnFieldLabel) <- cast x = Just mempty
-    | Just (x :: EpAnn (AnnList [EpToken ","])) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnListItem) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnParen) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnPragma) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnProjection) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnsIf) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnSig) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnsModule) <- cast x = Just mempty
-    | Just (x :: EpAnn EpAnnHsCase) <- cast x = Just mempty
-    | Just (x :: EpAnn EpAnnImportDecl) <- cast x = Just mempty
-    | Just (x :: EpAnn EpAnnSumPat) <- cast x = Just mempty
-    | Just (x :: EpAnn EpAnnUnboundVar) <- cast x = Just mempty
-    | Just (x :: EpAnn GrhsAnn) <- cast x = Just mempty
-    | Just (x :: EpAnn HsRuleAnn) <- cast x = Just mempty
-    | Just (x :: EpAnn NameAnn) <- cast x = Just mempty
-    | Just (x :: EpAnn NoEpAnns) <- cast x = Just mempty
-    | Just (x :: EpToken "let") <- cast x = Just mempty
-    | Just (x :: EpToken "in") <- cast x = Just mempty
-    | Just (x :: EpToken "@") <- cast x = Just mempty
-    | Just (x :: EpToken "(") <- cast x = Just mempty
-    | Just (x :: EpToken ")") <- cast x = Just mempty
-    | Just (x :: EpToken "type") <- cast x = Just mempty
-    | Just (x :: EpToken "%") <- cast x = Just mempty
-    | Just (x :: EpToken "%1") <- cast x = Just mempty
-    | Just (x :: EpToken "⊸") <- cast x = Just mempty
-    | Just (x :: EpUniToken "->" "→") <- cast x = Just mempty
-    | Just (x :: TokenLocation) <- cast y = Just mempty
-    | Just (y :: SrcSpan) <- cast y = Just mempty
-
+    | Just R.HRefl <- R.eqTypeRep rep (R.typeRep :: R.TypeRep (LHsExpr GhcPs)) = unifyExp' nm root x y
+    | Just R.HRefl <- R.eqTypeRep rep (R.typeRep :: R.TypeRep (LPat GhcPs)) = unifyPat' nm x y
+    | Just R.HRefl <- R.eqTypeRep rep (R.typeRep :: R.TypeRep (LHsType GhcPs)) = unifyType' nm x y
+    | Just R.HRefl <- R.eqTypeRep rep (R.typeRep :: R.TypeRep FastString) = if x == y then Just mempty else Nothing
+    | R.SomeTypeRep rep `Set.member` layoutTypes = Just mempty
     | otherwise = unifyDef' nm x y
+    where
+        rep = R.typeRep :: R.TypeRep a
 
+-- | Annotations, tokens and locations, which never affect whether two pieces
+-- of syntax unify.
+layoutTypes :: Set R.SomeTypeRep
+layoutTypes = Set.fromList
+    [ R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpaLocation))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnContext))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnExplicitSum))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnFieldLabel))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn (AnnList [EpToken ","])))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnListItem))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnParen))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnPragma))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnProjection))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnsIf))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnSig))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnsModule))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpAnnHsCase))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpAnnImportDecl))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpAnnSumPat))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpAnnUnboundVar))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn GrhsAnn))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn HsRuleAnn))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn NameAnn))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn NoEpAnns))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "let"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "in"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "@"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "("))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken ")"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "type"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "%"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "%1"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "⊸"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpUniToken "->" "→"))
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep TokenLocation)
+    , R.SomeTypeRep (R.typeRep :: R.TypeRep SrcSpan)
+    ]
+
+-- | Unify two values with the same constructor, field by field, stopping at
+-- the first field that does not unify.
 unifyDef' :: Data a => NameMatch -> a -> a -> Maybe (Subst (LHsExpr GhcPs))
-unifyDef' nm x y =
-  fmap mconcat . sequence =<< gzip (unify' nm False) x y
+unifyDef' nm x y
+    | toConstr x /= toConstr y = Nothing
+    | otherwise = fmap snd $ unFields $ gfoldl step (const $ Fields $ Just (gmapQ Field y, mempty)) x
+    where
+        step :: Data d => Fields (d -> b) -> d -> Fields b
+        step (Fields acc) field = Fields $ do
+            (Field other : rest, subst) <- acc
+            -- unsafeCoerce is safe because the same constructor has fields of
+            -- the same types in the same order.
+            s <- unify' nm False field (unsafeCoerce other)
+            pure (rest, subst <> s)
+
+-- | A field of the code, of any type.
+data Field = forall d . Data d => Field d
+
+-- | The code's fields still to unify, and the substitution so far.
+newtype Fields a = Fields {unFields :: Maybe ([Field], Subst (LHsExpr GhcPs))}
 
 unifyComposed' :: NameMatch
                -> LHsExpr GhcPs

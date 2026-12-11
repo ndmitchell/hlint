@@ -28,6 +28,7 @@
   - name: [DerivingVia, DeriveGeneric, DataKinds]
   - {name: CPP, within: [HsColour, Config.Yaml, Test.Annotations]} # so it can be disabled to avoid GPL code
   - {name: CPP, within: CmdLine} # Don't think this one is really necessary
+  - {name: GADTs, within: GHC.Util.Unify}
 
 - flags:
   - default: false
@@ -42,7 +43,7 @@
 - functions:
   - {name: unsafeInterleaveIO, within: Parallel}
   - {name: unsafePerformIO, within: [Util.exitMessageImpure, Test.Util.ref, Timing]}
-  - {name: unsafeCoerce, within: [Util.gzip, GHC.Util.Refact.Utils]}
+  - {name: unsafeCoerce, within: [GHC.Util.Unify.unifyDef', GHC.Util.Refact.Utils]}
   - {name: Data.List.nub, within: []}
   - {name: Data.List.nubBy, within: []}
   - {name: Data.List.NonEmpty.nub, within: []}
