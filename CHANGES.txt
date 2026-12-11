@@ -1,4 +1,5 @@
 Changelog for HLint (* = breaking change)
+    #1601, make the "Use map" foldr hint go via Data.Foldable.toList, as foldr works on any Foldable
 3.11, released 2026-12-09
     #1678, fix `unless` rules
     #1677, add a hint for limitting the number of explicit imports
