@@ -1,0 +1,53 @@
+---------------------------------------------------------------------
+RUN tests/cpp-error.hs tests/cpp-error-other.hs
+FILE tests/cpp-error.hs
+{-# LANGUAGE CPP #-}
+module M where
+#if 1
+#error Unsupported platform
+#endif
+main = print $ id 1
+FILE tests/cpp-error-other.hs
+main = print $ id 1
+EXIT 1
+OUTPUT
+tests/cpp-error.hs:4:1: Error: Parse error: #error Unsupported platform
+Found:
+    module M where
+    #if 1
+  > #error Unsupported platform
+    #endif
+    main = print $ id 1
+
+tests/cpp-error-other.hs:1:16-19: Warning: Redundant id
+Found:
+  id 1
+Perhaps:
+  1
+
+1 error
+1 hint
+
+---------------------------------------------------------------------
+RUN tests/cpp-error-inactive.hs
+FILE tests/cpp-error-inactive.hs
+{-# LANGUAGE CPP #-}
+module M where
+#if 0
+#error Unsupported platform
+#endif
+main = print $ id 1
+EXIT 1
+OUTPUT
+tests/cpp-error-inactive.hs:1:1-20: Warning: Avoid restricted extensions
+Found:
+  {-# LANGUAGE CPP #-}
+Note: may break the code
+
+tests/cpp-error-inactive.hs:6:16-19: Warning: Redundant id
+Found:
+  id 1
+Perhaps:
+  1
+
+2 hints

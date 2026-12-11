@@ -13,6 +13,9 @@ module GHC.All(
 import GHC.Driver.Ppr
 import Control.Monad.Trans.Except
 import Control.Monad.IO.Class
+import Control.Exception (ErrorCall (..), evaluate, try)
+import Data.Maybe (fromMaybe)
+import Text.Read (readMaybe)
 import Util
 import Data.Char
 import Data.List
@@ -201,7 +204,7 @@ parseModuleEx flags file str = timedIO "Parse" file $ runExceptT $ do
   dynFlags <- withExceptT (parsePragmasErr str) $ ExceptT (parsePragmasIntoDynFlags baseDynFlags enableDisableExts file str)
   dynFlags <- pure $ lang_set dynFlags $ baseLanguage flags
   -- Avoid running cpp unless CPP is enabled, see #1075.
-  str <- if not (xopt Cpp dynFlags) then pure str else liftIO $ runCpp (cppFlags flags) file str
+  str <- if not (xopt Cpp dynFlags) then pure str else preprocess flags file str
   -- If we preprocessed the file, re-read the pragmas.
   dynFlags <- if not (xopt Cpp dynFlags) then pure dynFlags
               else withExceptT (parsePragmasErr str) $ ExceptT (parsePragmasIntoDynFlags baseDynFlags enableDisableExts file str)
@@ -229,6 +232,30 @@ parseModuleEx flags file str = timedIO "Parse" file $ runExceptT $ do
           loc = errMsgSpan errMsg
           doc = pprLocMsgEnvelopeDefault errMsg
       in ghcFailOpParseModuleEx ppstr file str (loc, doc)
+
+-- | Run the C preprocessor. cpphs reports an @#error@ directive, or a
+-- directive it cannot read, by calling 'error' from its output; that is a
+-- parse error at the directive, not a failure of the whole run (#371).
+preprocess :: ParseFlags -> FilePath -> String -> ExceptT ParseError IO String
+preprocess flags file src = do
+    result <- liftIO $ try $ evaluate . forced =<< runCpp (cppFlags flags) file src
+    case result of
+        Right out -> pure out
+        Left (ErrorCall msg) -> throwE $ cppFailure msg
+    where
+        forced out = length out `seq` out
+
+        -- cpphs's message is the directive, then a line such as
+        -- @in T.hs  at line 4 col 1@.
+        cppFailure msg =
+            let (directive, rest) = break (== '\n') msg
+                (line, column) = fromMaybe (1, 1) $ position $ words rest
+                loc = mkSrcLoc (mkFastString file) line column
+            in ParseError (mkSrcSpan loc loc) (trim directive) (context line src)
+
+        position ("line" : line : "col" : column : _) | Just l <- readMaybe line, Just c <- readMaybe column = Just (l, c)
+        position (_ : more) = position more
+        position [] = Nothing
 
 -- | Given a line number, and some source code, put bird ticks around the appropriate bit.
 context :: Int -> String -> String
