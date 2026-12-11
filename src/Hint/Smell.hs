@@ -93,7 +93,7 @@ import A hiding (x, y, z)
 import Hint.Type(ModuHint,ModuleEx(..),DeclHint,Idea(..),rawIdea,warn)
 import Config.Type
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.List.Extra
 import Data.Map qualified as Map
 import Data.Map (Map)

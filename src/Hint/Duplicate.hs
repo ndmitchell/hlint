@@ -26,7 +26,7 @@ module Hint.Duplicate(duplicateHint) where
 
 import Hint.Type (CrossHint, ModuleEx(..), Idea(..),rawIdeaN,Severity(Suggestion,Warning))
 import Data.Data
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.Default
 import Data.Maybe
 import Data.Tuple.Extra

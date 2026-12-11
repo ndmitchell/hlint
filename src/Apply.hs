@@ -7,7 +7,7 @@ import Data.Monoid
 import GHC.All
 import Hint.All
 import GHC.Util
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Idea
 import Data.Tuple.Extra
 import Data.Either

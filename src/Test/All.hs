@@ -12,6 +12,7 @@ import Data.Foldable
 import Data.List
 import Data.Maybe
 import System.Directory
+import System.Directory.Extra (listFilesRecursive)
 import System.FilePath
 import Data.Functor
 import Prelude
@@ -23,6 +24,7 @@ import Refact
 import Hint.All
 import Test.Annotations
 import Test.InputOutput
+import Test.Traversal
 import Test.Util
 import System.IO.Extra
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
@@ -53,6 +55,9 @@ test CmdMain{..} main dataDir files = do
                                 ("src/Hint" </> name <.> "hs")
                                 (eitherToMaybe rpath)
         when useSrc $ wrap "Input/outputs" $ testInputOutput main
+        when useSrc $ wrap "Traversal" $ do
+            srcFiles <- liftIO $ filter ((== ".hs") . takeExtension) <$> listFilesRecursive "src"
+            testTraversal srcFiles
 
         wrap "Hint names" $ mapM_ (\x -> do progress; testNames $ snd x) testFiles
         wrap "Hint annotations" $ forM_ testFiles $ \(file,h) -> do progress; testAnnotations h file (eitherToMaybe rpath)

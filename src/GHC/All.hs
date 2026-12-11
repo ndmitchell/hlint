@@ -36,10 +36,10 @@ import GHC.Parser.Lexer hiding (context)
 import GHC.LanguageExtensions.Type
 import GHC.Driver.Session hiding (extensions)
 import GHC.Data.Bag
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 
 import Language.Haskell.GhclibParserEx.GHC.Parser
-import Language.Haskell.GhclibParserEx.Fixity
+import GHC.Util.Fixity (applyFixities, fixitiesFromModule)
 import Language.Haskell.GhclibParserEx.GHC.Driver.Session
 
 import GHC.Util

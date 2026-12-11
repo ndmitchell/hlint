@@ -60,7 +60,7 @@ otherwise = True
 module Hint.Pattern(patternHint) where
 
 import Hint.Type(DeclHint,Idea,modComments,firstDeclComments,ideaTo,toSSA,toRefactSrcSpan,suggest,suggestRemove,warn)
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Uniplate
 import Data.Function
 import Data.List.Extra
 import Data.Tuple

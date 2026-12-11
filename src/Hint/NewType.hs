@@ -47,7 +47,7 @@ import Data.List (isSuffixOf)
 import GHC.Hs.Decls
 import GHC.Hs
 import GHC.Types.SrcLoc
-import Data.Generics.Uniplate.Data
+import GHC.Util.Uniplate
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 
 newtypeHint :: DeclHint
