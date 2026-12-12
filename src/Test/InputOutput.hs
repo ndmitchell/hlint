@@ -1,4 +1,4 @@
-{-# LANGUAGE PatternGuards, ScopedTypeVariables, RecordWildCards, ViewPatterns #-}
+{-# LANGUAGE PatternGuards, ScopedTypeVariables, RecordWildCards, ViewPatterns, ImportQualifiedPost #-}
 
 -- | Check the input/output pairs in the tests/ directory
 module Test.InputOutput(testInputOutput) where
@@ -16,6 +16,10 @@ import System.Console.CmdArgs.Explicit
 import System.Console.CmdArgs.Verbosity
 import System.Exit
 import System.IO.Extra
+import GHC.IO.Handle (hDuplicate, hDuplicateTo)
+import Data.ByteString qualified as BS
+import Data.Char
+import System.Info (os)
 import Prelude
 import Data.Version (showVersion)
 import Paths_hlint (version)
@@ -31,31 +35,56 @@ testInputOutput main = do
         ios <- liftIO $ parseInputOutputs <$> readFile ("tests" </> file)
         forM_ (zipFrom 1 ios) $ \(i,io@InputOutput{..}) -> do
             progress
-            liftIO $ forM_ files $ \(name,contents) -> do
-                createDirectoryIfMissing True $ takeDirectory name
-                writeFile name contents
-            checkInputOutput main io{name= "_" ++ takeBaseName file ++ "_" ++ show i}
+            -- Making a symbolic link to a directory needs privileges on Windows.
+            unless (os == "mingw32" && not (null links)) $ do
+                liftIO $ forM_ files $ \(name,contents) -> do
+                    createDirectoryIfMissing True $ takeDirectory name
+                    case contents of
+                        Text x -> writeFile name x
+                        Bytes x -> BS.writeFile name $ bytes x
+                liftIO $ forM_ links $ \(name,target) -> do
+                    createDirectoryIfMissing True $ takeDirectory name
+                    createDirectoryLink target name
+                checkInputOutput main io{name= "_" ++ takeBaseName file ++ "_" ++ show i}
+                liftIO $ mapM_ (removeDirectoryLink . fst) links
         liftIO $ mapM_ (removeFile . fst) $ concatMap files ios
 
 data InputOutput = InputOutput
     {name :: String
-    ,files :: [(FilePath, String)]
+    ,files :: [(FilePath, Contents)]
+    ,links :: [(FilePath, FilePath)] -- ^ Symbolic links to directories, and their targets
+    ,stdinFile :: Maybe FilePath -- ^ A file to give as standard input
     ,run :: [String]
     ,output :: String
     ,exit :: Maybe ExitCode
     } deriving Eq
 
+-- | FILE writes text. FILE-BYTES writes each @\\xNN@ as the byte NN, and the
+--   other characters, which should be ASCII, as themselves.
+data Contents = Text String | Bytes String
+    deriving Eq
+
+bytes :: String -> BS.ByteString
+bytes = BS.pack . go
+    where
+        go ('\\':'x':a:b:xs) | isHexDigit a, isHexDigit b = fromIntegral (digitToInt a * 16 + digitToInt b) : go xs
+        go (x:xs) = fromIntegral (ord x) : go xs
+        go [] = []
+
 parseInputOutputs :: String -> [InputOutput]
 parseInputOutputs = f z . lines
     where
-        z = InputOutput "unknown" [] [] "" Nothing
-        interest x = any (`isPrefixOf` x) ["----","FILE","RUN","OUTPUT","EXIT"]
+        z = InputOutput "unknown" [] [] Nothing [] "" Nothing
+        interest x = any (`isPrefixOf` x) ["----","FILE","RUN","OUTPUT","EXIT","STDIN","LINK"]
         outputTemplateVars = [ ("__VERSION__", showVersion version) ]
         substituteTemplateVars = mconcatMap (uncurry replace) outputTemplateVars
 
         f io ((stripPrefix "RUN " -> Just flags):xs) = f io{run = splitArgs flags} xs
         f io ((stripPrefix "EXIT " -> Just code):xs) = f io{exit = Just $ let i = read code in if i == 0 then ExitSuccess else ExitFailure i} xs
-        f io ((stripPrefix "FILE " -> Just file):xs) | (str,xs) <- g xs = f io{files = files io ++ [(file,unlines str)]} xs
+        f io ((stripPrefix "STDIN " -> Just file):xs) = f io{stdinFile = Just file} xs
+        f io ((stripPrefix "LINK " -> Just (word1 -> (name, target))):xs) = f io{links = links io ++ [(name, target)]} xs
+        f io ((stripPrefix "FILE-BYTES " -> Just file):xs) | (str,xs) <- g xs = f io{files = files io ++ [(file,Bytes $ unlines str)]} xs
+        f io ((stripPrefix "FILE " -> Just file):xs) | (str,xs) <- g xs = f io{files = files io ++ [(file,Text $ unlines str)]} xs
         f io ("OUTPUT":xs) | (str,xs) <- g xs = f io{output = unlines str} xs
         f io ((isPrefixOf "----" -> True):xs) = [io | io /= z] ++ f z xs
         f io [] = [io | io /= z]
@@ -73,7 +102,7 @@ checkInputOutput main InputOutput{..} = do
     got <- liftIO $ fmap (reverse . dropWhile null . reverse . map trimEnd . lines . fst) $ captureOutput $
         handle (\(e::SomeException) -> print e) $
         handle (\(e::ExitCode) -> writeIORef code e) $
-        bracket getVerbosity setVerbosity $ const $ setVerbosity Normal >> main run
+        bracket getVerbosity setVerbosity $ const $ withStdin stdinFile $ setVerbosity Normal >> main run
     code <- liftIO $ readIORef code
     (want,got) <- pure $ matchStarStar (lines output) got
 
@@ -96,6 +125,15 @@ checkInputOutput main InputOutput{..} = do
             ,"WANT: " ++ w
             ,"FULL OUTPUT FOR GOT:"] ++ got
 
+
+-- | Run an action with standard input read from a file.
+withStdin :: Maybe FilePath -> IO a -> IO a
+withStdin Nothing act = act
+withStdin (Just file) act =
+    bracket (hDuplicate stdin) (\saved -> hDuplicateTo saved stdin >> hClose saved) $ \_ ->
+        withBinaryFile file ReadMode $ \h -> do
+            hDuplicateTo h stdin
+            act
 
 -- | First string may have stars in it (the want)
 matchStar :: String -> String -> Bool

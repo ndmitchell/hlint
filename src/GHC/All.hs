@@ -13,7 +13,10 @@ module GHC.All(
 import GHC.Driver.Ppr
 import Control.Monad.Trans.Except
 import Control.Monad.IO.Class
-import Util
+import Data.ByteString qualified as BS
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
+import Data.Text.Encoding.Error (lenientDecode)
 import Data.Char
 import Data.List
 import Data.List.NonEmpty qualified as NE
@@ -189,8 +192,7 @@ parseModuleEx :: ParseFlags -> FilePath -> Maybe String -> IO (Either ParseError
 parseModuleEx flags file str = timedIO "Parse" file $ runExceptT $ do
   str <- case str of
     Just x -> pure x
-    Nothing | file == "-" -> liftIO getContentsUTF8
-            | otherwise -> liftIO $ readFileUTF8' file
+    Nothing -> except . decodeSource file =<< liftIO (if file == "-" then BS.getContents else BS.readFile file)
   str <- pure $ dropPrefix "\65279" str -- Remove the BOM if it exists, see #130.
   let (enable, disable) = ghcExtensionsFromParseFlags flags
   -- Enable/disable extensions and the extensions they imply.
@@ -229,6 +231,51 @@ parseModuleEx flags file str = timedIO "Parse" file $ runExceptT $ do
           loc = errMsgSpan errMsg
           doc = pprLocMsgEnvelopeDefault errMsg
       in ghcFailOpParseModuleEx ppstr file str (loc, doc)
+
+-- | Decode a source file or standard input. GHC reads source as UTF-8 and
+-- rejects anything else, so input that is not UTF-8 is a parse error at its
+-- first bad byte, not a failure of the whole run (#1595, #1145). As reading
+-- in text mode does, Windows line endings become @\\n@ on Windows.
+decodeSource :: FilePath -> BS.ByteString -> Either ParseError String
+decodeSource file bytes = case T.decodeUtf8' bytes of
+    Right text -> Right $ T.unpack $ newlines text
+    Left _ -> Left $ ParseError (mkSrcSpan loc loc) message (context line lenient)
+    where
+        newlines = if nativeNewline == CRLF then T.replace (T.pack "\r\n") (T.pack "\n") else id
+        offset = invalidUtf8Offset bytes
+        before = BS.take offset bytes
+        line = BS.count 10 before + 1
+        lineStart = maybe 0 (+ 1) $ BS.elemIndexEnd 10 before
+        column = 1 + T.length (T.decodeUtf8With lenientDecode $ BS.drop lineStart before)
+        loc = mkSrcLoc (mkFastString file) line column
+        lenient = T.unpack $ newlines $ T.decodeUtf8With lenientDecode bytes
+        message = case BS.indexMaybe bytes offset of
+            Just b -> "invalid UTF-8: cannot decode byte 0x" ++ showHex2 b
+            Nothing -> "invalid UTF-8"
+        showHex2 b = [intToDigit (fromIntegral b `div` 16), intToDigit (fromIntegral b `mod` 16)]
+
+-- | The offset of the first byte that does not start a well-formed UTF-8
+-- sequence, or the length if there is none. Overlong forms and surrogates
+-- are not detected, so this is only for the error message.
+invalidUtf8Offset :: BS.ByteString -> Int
+invalidUtf8Offset bytes = go 0
+    where
+        n = BS.length bytes
+        go i
+            | i >= n = n
+            | otherwise = case sequenceLength (BS.index bytes i) of
+                Just len
+                    | i + len <= n
+                    , all (isContinuation . BS.index bytes) [i + 1 .. i + len - 1] ->
+                        go (i + len)
+                _ -> i
+        sequenceLength b
+            | b < 0x80 = Just 1
+            | b >= 0xC2 && b < 0xE0 = Just 2
+            | b >= 0xE0 && b < 0xF0 = Just 3
+            | b >= 0xF0 && b < 0xF5 = Just 4
+            | otherwise = Nothing
+        isContinuation b = b >= 0x80 && b < 0xC0
 
 -- | Given a line number, and some source code, put bird ticks around the appropriate bit.
 context :: Int -> String -> String
