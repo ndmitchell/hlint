@@ -38,7 +38,7 @@ extra-doc-files:
   CHANGES.txt
   README.md
 
-tested-with:        GHC ==9.8 || ==9.10 || ==9.12
+tested-with:        GHC==9.12, GHC==9.10, GHC==9.8
 
 source-repository head
   type:     git
