@@ -1,5 +1,5 @@
 {-# LANGUAGE ImportQualifiedPost #-}
-{-# LANGUAGE CPP, PatternGuards, RecordWildCards, ViewPatterns #-}
+{-# LANGUAGE PatternGuards, RecordWildCards, ViewPatterns #-}
 
 -- | Check the <TEST> annotations within source and hint files.
 module Test.Annotations(testAnnotations, parseTestFile, TestCase(..)) where
@@ -18,7 +18,8 @@ import System.Exit
 import System.FilePath
 import System.IO.Extra
 import GHC.All
-import Data.ByteString.Char8 qualified as BS
+import Data.Text qualified as T
+import Yamlet qualified as Y
 
 import Config.Type
 import Idea
@@ -33,21 +34,6 @@ import GHC.Data.FastString
 import GHC.Util
 import GHC.Types.SrcLoc
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
-
-#ifdef HS_YAML
-
-import Data.YAML.Aeson (decode1Strict)
-import Data.YAML (Pos)
-import Data.ByteString (ByteString)
-
-decodeEither' :: ByteString -> Either (Pos, String) ConfigYaml
-decodeEither' = decode1Strict
-
-#else
-
-import Data.Yaml
-
-#endif
 
 -- Input, Output
 -- Output = Nothing, should not match
@@ -126,8 +112,8 @@ parseTestFile file =
              let suffix = dropPrefix "<TEST>" line
                  config =
                    if isBuiltinYaml file
-                     then mapRight getConfigYamlBuiltin $ decodeEither' $ BS.pack suffix
-                     else mapRight getConfigYamlUser $ decodeEither' $ BS.pack suffix
+                     then mapRight getConfigYamlBuiltin $ Y.decodeText $ T.pack suffix
+                     else mapRight getConfigYamlUser $ Y.decodeText $ T.pack suffix
              in case config of
                   Left err -> Just []
                   Right config -> Just $ settingsFromConfigYaml [config]

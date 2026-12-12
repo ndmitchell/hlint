@@ -1,5 +1,5 @@
 {-# LANGUAGE ImportQualifiedPost #-}
-{-# LANGUAGE CPP #-}
+{-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE OverloadedStrings, ViewPatterns, RecordWildCards, GeneralizedNewtypeDeriving, TupleSections #-}
 
@@ -11,16 +11,6 @@ module Config.Yaml(
     settingsFromConfigYaml,
     isBuiltinYaml,
     ) where
-
-#if defined(MIN_VERSION_aeson)
-#if MIN_VERSION_aeson(2,0,0)
-#define AESON 2
-#else
-#define AESON 1
-#endif
-#else
-#define AESON 2
-#endif
 
 import GHC.Driver.Ppr
 import GHC.Driver.Errors.Types
@@ -36,7 +26,6 @@ import Control.Applicative
 import Control.Monad.Extra
 import Data.Text qualified as T
 import Data.Vector qualified as V
-import Data.ByteString.Char8 qualified as BS
 import Data.HashMap.Strict qualified as Map
 import Data.Generics.Uniplate.DataOnly
 import GHC.All
@@ -59,41 +48,11 @@ import GHC.Util (baseDynFlags, Scope, scopeCreate)
 import Language.Haskell.GhclibParserEx.GHC.Hs.ExtendInstances
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 import Data.Char
-#if AESON == 2
+import Data.Aeson (FromJSON(..), Value(..))
 import Data.Aeson.KeyMap (toHashMapText)
-#endif
-
-#ifdef HS_YAML
-
-import Data.YAML (Pos)
-import Data.YAML.Aeson (encode1Strict, decode1Strict)
-import Data.Aeson hiding (encode)
 import Data.Aeson.Types (Parser)
-import Data.ByteString qualified as BSS
-
-decodeFileEither :: FilePath -> IO (Either (Pos, String) ConfigYaml)
-decodeFileEither path = decode1Strict <$> BSS.readFile path
-
-decodeEither' :: BSS.ByteString -> Either (Pos, String) ConfigYaml
-decodeEither' = decode1Strict
-
-displayException :: (Pos, String) -> String
-displayException = show
-
-encode :: Value -> BSS.ByteString
-encode = encode1Strict
-
-#else
-
-import Data.Yaml
-import Control.Exception.Extra
-
-#endif
-
-#if AESON == 1
-toHashMapText :: a -> a
-toHashMapText = id
-#endif
+import Yamlet qualified as Y
+import Yamlet.Aeson (ViaAeson(..))
 
 -- | Read a config file in YAML format. Takes a filename, and optionally the contents.
 --   Fails if the YAML doesn't parse or isn't valid HLint YAML
@@ -102,14 +61,15 @@ readFileConfigYaml file contents = timedIO "Config" file $ do
     val <- case contents of
         Nothing ->
             if isBuiltinYaml file
-                then mapRight getConfigYamlBuiltin <$> decodeFileEither file
-                else mapRight getConfigYamlUser <$> decodeFileEither file
+                then mapRight getConfigYamlBuiltin <$> Y.decodeFile file
+                else mapRight getConfigYamlUser <$> Y.decodeFile file
         Just src -> pure $
             if isBuiltinYaml file
-                then mapRight getConfigYamlBuiltin $ decodeEither' $ BS.pack src
-                else mapRight getConfigYamlUser $ decodeEither' $ BS.pack src
+                then mapRight getConfigYamlBuiltin $ Y.decodeText $ T.pack src
+                else mapRight getConfigYamlUser $ Y.decodeText $ T.pack src
     case val of
-        Left e -> fail $ "Failed to read YAML configuration file " ++ file ++ "\n  " ++ displayException e
+        Left errs -> fail $ "Failed to read YAML configuration file " ++ file ++ "\n" ++
+            intercalate "\n" (map (Y.prettyError file) $ NE.toList errs)
         Right v -> pure v
 
 isBuiltinYaml :: FilePath -> Bool
@@ -162,10 +122,10 @@ parseFail (Val focus path) msg = fail $
     "Along path: " ++ unwords steps ++ "\n" ++
     "When at: " ++ fst (word1 $ show focus) ++ "\n" ++
     -- aim to show a smallish but relevant context
-    dotDot (fromMaybe (encode focus) $ listToMaybe $ dropWhile (\x -> BS.length x > 250) $ map encode contexts)
+    dotDot (fromMaybe (Y.encodeText focus) $ listToMaybe $ dropWhile (\x -> T.length x > 250) $ map Y.encodeText contexts)
     where
         (steps, contexts) = Prelude.unzip $ reverse path
-        dotDot x = let (a,b) = BS.splitAt 250 x in BS.unpack a ++ (if BS.null b then "" else "...")
+        dotDot x = let (a,b) = T.splitAt 250 x in T.unpack a ++ (if T.null b then "" else "...")
 
 parseArray :: Val -> Parser [Val]
 parseArray v@(getVal -> Array xs) = concatMapM parseArray $ zipWithFrom (\i x -> addVal (show i) x v) 0 $ V.toList xs
@@ -245,9 +205,11 @@ parseGHC parser v = do
 
 newtype ConfigYamlBuiltin = ConfigYamlBuiltin { getConfigYamlBuiltin :: ConfigYaml }
   deriving (Semigroup, Monoid)
+  deriving Y.FromYaml via ViaAeson ConfigYamlBuiltin
 
 newtype ConfigYamlUser = ConfigYamlUser { getConfigYamlUser :: ConfigYaml }
   deriving (Semigroup, Monoid)
+  deriving Y.FromYaml via ViaAeson ConfigYamlUser
 
 instance FromJSON ConfigYamlBuiltin where
     parseJSON Null = pure mempty
