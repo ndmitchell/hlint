@@ -54,8 +54,9 @@ import SARIF qualified
 --   on your server with untrusted input.
 hlint :: [String] -> IO [Idea]
 hlint args = do
-    startTimings
     cmd <- getCmd args
+    loud <- isLoud
+    if cmdTiming cmd || loud then startTimings else stopTimings
     timedIO "Initialise" "global flags" initGlobalDynFlags
     if cmdTest cmd then
         hlintTest cmd >> pure []
