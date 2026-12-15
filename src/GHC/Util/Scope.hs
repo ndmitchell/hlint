@@ -1,6 +1,6 @@
-
-{-# Language ViewPatterns #-}
-{-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE ImportQualifiedPost #-}
+{-# LANGUAGE ViewPatterns #-}
 
 module GHC.Util.Scope (
    Scope
@@ -18,41 +18,104 @@ import GHC.Types.PkgQual
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.List.Extra
 import Data.Maybe
-import Data.Bifunctor
 
--- A scope is a list of import declarations.
-newtype Scope = Scope [LImportDecl GhcPs]
-               deriving (Monoid, Semigroup)
+data ImportListSpec
+  = ImportOpen
+  | ImportHiding !IntSet
+  | ImportExplicit !IntSet !Bool -- ^ (explicitly listed name uniques, has IEThingAll)
+
+data ImportEntry = ImportEntry
+  { ieModName :: !ModuleName
+  , ieAlias :: !(Maybe ModuleName)
+  , ieQualified :: !Bool
+  , ieList :: ImportListSpec -- Lazy: only built if this import is actually queried
+  }
+
+-- A scope is a list of import declarations together with a lazily-indexed
+-- summary for fast O(1) name lookup.
+data Scope = Scope ![LImportDecl GhcPs] [ImportEntry] !Bool
+
+scopeHasOpenPrelude :: Scope -> Bool
+scopeHasOpenPrelude (Scope _ _ p) = p
+{-# INLINE scopeHasOpenPrelude #-}
+
+instance Semigroup Scope where
+  Scope d1 e1 p1 <> Scope d2 e2 p2 = Scope (d1 ++ d2) (e1 ++ e2) (p1 || p2)
+
+instance Monoid Scope where
+  mempty = Scope [] [] False
 
 instance Show Scope where
-    show (Scope x) = unsafePrettyPrint x
+  show (Scope x _ _) = unsafePrettyPrint x
+
+preludeModuleName :: ModuleName
+preludeModuleName = mkModuleName "Prelude"
+
+emptyModuleName :: ModuleName
+emptyModuleName = mkModuleName ""
+
+mkImportEntry :: LImportDecl GhcPs -> ImportEntry
+mkImportEntry (L _ i) =
+  ImportEntry
+    { ieModName = unLoc (ideclName i)
+    , ieAlias = unLoc <$> ideclAs i
+    , ieQualified = ideclQualified i /= NotQualified
+    , ieList = case ideclImportList i of
+        Nothing -> ImportOpen
+        Just (EverythingBut, L _ xs) -> ImportHiding (fst (collectIEs xs))
+        Just (Exactly, L _ xs) ->
+          let !(s, hasAll) = collectIEs xs
+           in ImportExplicit s hasAll
+    }
+  where
+    collectIEs :: [LIE GhcPs] -> (IntSet, Bool)
+    collectIEs = foldl' step (IntSet.empty, False)
+      where
+        step (!s, !hasAll) (L _ ie) = case ie of
+          IEVar _ y _ -> (IntSet.insert (unwrapUnique y) s, hasAll)
+          IEThingAbs _ y _ -> (IntSet.insert (unwrapUnique y) s, hasAll)
+          IEThingAll _ y _ -> (IntSet.insert (unwrapUnique y) s, True)
+          IEThingWith _ y _ ys _ ->
+            (foldl' (\acc z -> IntSet.insert (unwrapUnique z) acc) (IntSet.insert (unwrapUnique y) s) ys, hasAll)
+          _ -> (s, hasAll)
+
+    unwrapUnique :: LIEWrappedName GhcPs -> Int
+    unwrapUnique w = uniqueOfFS (occNameFS (rdrNameOcc (ieWrappedName (unLoc w))))
+
+isOpenPreludeDecl :: LImportDecl GhcPs -> Bool
+isOpenPreludeDecl (L _ i) =
+  unLoc (ideclName i) == preludeModuleName
+    && ideclQualified i == NotQualified
+    && isNothing (ideclImportList i)
 
 -- Create a 'Scope from a module's import declarations.
 scopeCreate :: HsModule GhcPs -> Scope
-scopeCreate xs = Scope $ [prelude | not $ any isPrelude res] ++ res
+scopeCreate xs = Scope decls (map mkImportEntry decls) hasOpenPrelude
   where
-    -- Package qualifier of an import declaration.
     pkg :: LImportDecl GhcPs -> Maybe StringLiteral
     pkg (L _ x) =
       case ideclPkgQual x of
         RawPkgQual s -> Just s
         NoRawPkgQual -> Nothing
 
-    -- The import declarations contained by the module 'xs'.
     res :: [LImportDecl GhcPs]
     res = [x | x <- hsmodImports xs
              , pkg x /= Just (StringLiteral NoSourceText (fsLit "hint") Nothing)
           ]
 
-    -- Mock up an import declaration corresponding to 'import Prelude'.
     prelude :: LImportDecl GhcPs
-    prelude = noLocA $ simpleImportDecl (mkModuleName "Prelude")
+    prelude = noLocA $ simpleImportDecl preludeModuleName
 
-    -- Predicate to test for a 'Prelude' import declaration.
     isPrelude :: LImportDecl GhcPs -> Bool
-    isPrelude (L _ x) = moduleNameString (unLoc (ideclName x)) == "Prelude"
+    isPrelude (L _ x) = unLoc (ideclName x) == preludeModuleName
+
+    hasExplicitPrelude = any isPrelude res
+    decls = [prelude | not hasExplicitPrelude] ++ res
+    hasOpenPrelude = not hasExplicitPrelude || any isOpenPreludeDecl res
 
 -- Test if two names in two scopes may be referring to the same
 -- thing. This is the case if the names are equal and (1) denote a
@@ -62,26 +125,27 @@ scopeMatch :: (Scope, LocatedN RdrName) -> (Scope, LocatedN RdrName) -> Bool
 scopeMatch (a, x) (b, y)
   | isSpecial x && isSpecial y = rdrNameStr x == rdrNameStr y
   | isSpecial x || isSpecial y = False
-  | otherwise =
-     rdrNameStr (unqual x) == rdrNameStr (unqual y) && not (possModules a x `disjointOrd` possModules b y)
+  | occNameFS (rdrNameOcc (unLoc x)) /= occNameFS (rdrNameOcc (unLoc y)) = False
+  | L _ (Unqual _) <- x, L _ (Unqual _) <- y, scopeHasOpenPrelude a, scopeHasOpenPrelude b = True
+  | otherwise = not (possModules a x `disjointOrd` possModules b y)
 
 -- Given a name in a scope, and a new scope, create a name for the new
 -- scope that will refer to the same thing. If the resulting name is
 -- ambiguous, pick a plausible candidate.
 scopeMove :: (Scope, LocatedN RdrName) -> Scope -> LocatedN RdrName
-scopeMove (a, x@(fromQual -> Just name)) (Scope b) = case imps of
+scopeMove (a, x@(fromQual -> Just name)) (Scope b entries _) = case imps of
   [] | -- If `possModules a x` includes Prelude, but `b` does not contain any module that may import `x`,
        -- then unqualify `x` and assume that it is from Prelude (#1298).
-       any (\(L _ x) -> (moduleNameString . fst <$> isQual_maybe x) == Just "Prelude") real -> unqual x
+       any (\(L _ r) -> (fst <$> isQual_maybe r) == Just preludeModuleName) real -> unqual x
      | otherwise -> headDef x real
-  imp:_ | all (\x -> ideclQualified x /= NotQualified) imps -> noLocA $ mkRdrQual (unLoc . fromMaybe (ideclName imp) $ firstJust ideclAs imps) name
+  imp:_ | all (\i -> ideclQualified i /= NotQualified) imps -> noLocA $ mkRdrQual (unLoc . fromMaybe (ideclName imp) $ firstJust ideclAs imps) name
         | otherwise -> unqual x
   where
     real :: [LocatedN RdrName]
     real = [noLocA $ mkRdrQual m name | m <- possModules a x]
 
     imps :: [ImportDecl GhcPs]
-    imps = [unLoc i | r <- real, i <- b, possImport i r /= NotImported]
+    imps = [unLoc i | r <- real, (i, e) <- zip b entries, possImportEntry e r /= NotImported]
 scopeMove (_, x) _ = x
 
 -- Calculate which modules a name could possibly lie in. If 'x' is
@@ -89,63 +153,45 @@ scopeMove (_, x) _ = x
 -- lacks an import.
 -- 'prelude' is added to the result, unless we are certain which module a name is from (#1298).
 possModules :: Scope -> LocatedN RdrName -> [ModuleName]
-possModules (Scope is) x =
-    [prelude | prelude `notElem` map fst res, not (any snd res)] ++ fmap fst res
+possModules (Scope _ entries _) x =
+    [preludeModuleName | preludeModuleName `notElem` map fst res, not (any snd res)] ++ fmap fst res
   where
-    -- The 'Bool' signals whether we are certain that 'x' is imported from the module.
     res0, res :: [(ModuleName, Bool)]
-    res0 = [ (unLoc $ ideclName $ unLoc i, isImported == Imported)
-           | i <- is, let isImported = possImport i x, isImported /= NotImported ]
+    res0 = [ (ieModName e, isImported == Imported)
+           | e <- entries, let isImported = possImportEntry e x, isImported /= NotImported ]
 
-    res | isSpecial x = [(mkModuleName "", True)]
-        | L _ (Qual mod _) <- x = [(mod, True) | null res0] ++ res0
+    res | isSpecial x = [(emptyModuleName, True)]
+        | L _ (Qual modName _) <- x = [(modName, True) | null res0] ++ res0
         | otherwise = res0
 
-    prelude = mkModuleName "Prelude"
-
 -- Calculate which modules certainly bring 'x' into scope unqualified, namely
--- those imported with an explicit list naming it. Deliberately narrower than
--- 'possModules': an open import could bring anything into scope, and
--- 'scopeCreate' gives every scope an 'import Prelude', so guessing here would
--- report every name as already taken.
+-- those imported with an explicit list naming it.
 importedUnqualified :: Scope -> RdrName -> [ModuleName]
-importedUnqualified (Scope is) x =
-    [unLoc $ ideclName $ unLoc i | i <- is, possImport i (noLocA x) == Imported]
+importedUnqualified (Scope _ entries _) x =
+    [ieModName e | e <- entries, possImportEntry e (noLocA x) == Imported]
 
-data IsImported = Imported | PossiblyImported | NotImported  deriving (Eq)
+data IsImported = Imported | PossiblyImported | NotImported deriving (Eq)
 
--- Determine if 'x' could possibly lie in the module named by the
--- import declaration 'i'.
-possImport :: LImportDecl GhcPs -> LocatedN RdrName -> IsImported
-possImport i n | isSpecial n = NotImported
-possImport (L _ i) (L _ (Qual mod x)) =
-  if mod `elem` ms && NotImported /= possImport (noLocA i{ideclQualified=NotQualified}) (noLocA $ mkRdrUnqual x)
-    then Imported
-    else NotImported
-  where ms = map unLoc $ ideclName i : maybeToList (ideclAs i)
-possImport (L _ i) (L _ (Unqual x)) =
-  if ideclQualified i == NotQualified
-    then maybe PossiblyImported (f . first (== EverythingBut)) (ideclImportList i)
-    else NotImported
-  where
-    f :: (Bool, LocatedLI [LocatedA (IE GhcPs)]) -> IsImported
-    f (hide, L _ xs)
-      | hide = if Just True `elem` ms then NotImported else PossiblyImported
-      | Just True `elem` ms = Imported
-      | Nothing `elem` ms = PossiblyImported
-      | otherwise = NotImported
-      where ms = map g xs
+possImportUnqual :: ImportListSpec -> Int -> IsImported
+possImportUnqual ImportOpen _ = PossiblyImported
+possImportUnqual (ImportHiding hidden) !u
+  | IntSet.member u hidden = NotImported
+  | otherwise = PossiblyImported
+possImportUnqual (ImportExplicit named hasAll) !u
+  | IntSet.member u named = Imported
+  | hasAll = PossiblyImported
+  | otherwise = NotImported
+{-# INLINE possImportUnqual #-}
 
-    tag :: String
-    tag = occNameString x
-
-    g :: LIE GhcPs -> Maybe Bool -- Does this import cover the name 'x'?
-    g (L _ (IEVar _ y _)) = Just $ tag == unwrapName y
-    g (L _ (IEThingAbs _ y _)) = Just $ tag == unwrapName y
-    g (L _ (IEThingAll _ y _)) = if tag == unwrapName y then Just True else Nothing
-    g (L _ (IEThingWith _ y _ ys _)) = Just $ tag `elem` unwrapName y : map unwrapName ys
-    g _ = Just False
-
-    unwrapName :: LIEWrappedName GhcPs -> String
-    unwrapName x = occNameString (rdrNameOcc $ ieWrappedName (unLoc x))
-possImport _ _ = NotImported
+possImportEntry :: ImportEntry -> LocatedN RdrName -> IsImported
+possImportEntry _ n | isSpecial n = NotImported
+possImportEntry e (L _ (Qual modName x))
+  | modName == ieModName e || ieAlias e == Just modName
+  , possImportUnqual (ieList e) (uniqueOfFS (occNameFS x)) /= NotImported
+  = Imported
+  | otherwise = NotImported
+possImportEntry e (L _ (Unqual x))
+  | not (ieQualified e) = possImportUnqual (ieList e) (uniqueOfFS (occNameFS x))
+  | otherwise = NotImported
+possImportEntry _ _ = NotImported
+{-# INLINE possImportEntry #-}
