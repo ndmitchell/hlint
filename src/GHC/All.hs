@@ -39,7 +39,7 @@ import GHC.Data.Bag
 import Data.Generics.Uniplate.DataOnly
 
 import Language.Haskell.GhclibParserEx.GHC.Parser
-import Language.Haskell.GhclibParserEx.Fixity
+import GHC.Util.Fixity (FixityTable, applyFixitiesDeclWith, applyFixitiesExprWith, applyFixitiesModuleWith, extendFixityTable, fixitiesFromModule, mkFixityTable)
 import Language.Haskell.GhclibParserEx.GHC.Driver.Session
 
 import GHC.Util
@@ -129,6 +129,15 @@ ghcExtensionsFromParseFlags ParseFlags{enabledExtensions=es, disabledExtensions=
 ghcFixitiesFromParseFlags :: ParseFlags -> [(String, GHC.Types.Fixity.Fixity)]
 ghcFixitiesFromParseFlags = map toFixity . fixities
 
+{-# NOINLINE defaultFixityTable #-}
+defaultFixityTable :: FixityTable
+defaultFixityTable = mkFixityTable (map toFixity defaultFixities)
+
+fixityTableFromParseFlags :: ParseFlags -> FixityTable
+fixityTableFromParseFlags parseMode
+  | fixities parseMode == defaultFixities = defaultFixityTable
+  | otherwise = mkFixityTable (ghcFixitiesFromParseFlags parseMode)
+
 -- These next two functions get called from 'Config/Yaml.hs' for user
 -- defined hint rules.
 
@@ -140,9 +149,8 @@ parseModeToFlags parseMode =
 
 parseExpGhcWithMode :: ParseFlags -> String -> ParseResult (LHsExpr GhcPs)
 parseExpGhcWithMode parseMode s =
-  let fixities = ghcFixitiesFromParseFlags parseMode
-  in case parseExpression s $ parseModeToFlags parseMode of
-    POk pst a -> POk pst $ applyFixities fixities a
+  case parseExpression s $ parseModeToFlags parseMode of
+    POk pst a -> POk pst $ applyFixitiesExprWith (fixityTableFromParseFlags parseMode) a
     f@PFailed{} -> f
 
 parseImportDeclGhcWithMode :: ParseFlags -> String -> ParseResult (LImportDecl GhcPs)
@@ -151,20 +159,20 @@ parseImportDeclGhcWithMode parseMode s =
 
 parseDeclGhcWithMode :: ParseFlags -> String -> ParseResult (LHsDecl GhcPs)
 parseDeclGhcWithMode parseMode s =
-  let fixities = ghcFixitiesFromParseFlags parseMode
-  in case parseDeclaration s $ parseModeToFlags parseMode of
-    POk pst a -> POk pst $ applyFixities fixities a
+  case parseDeclaration s $ parseModeToFlags parseMode of
+    POk pst a -> POk pst $ applyFixitiesDeclWith (fixityTableFromParseFlags parseMode) a
     f@PFailed{} -> f
 
 -- | Create a 'ModuleEx' from a GHC module. It is assumed the incoming
 -- parsed module has not been adjusted to account for operator
 -- fixities (it uses the HLint default fixities).
 createModuleEx :: Located (HsModule GhcPs) -> ModuleEx
-createModuleEx = createModuleExWithFixities (map toFixity defaultFixities)
+createModuleEx ast =
+  ModuleEx (applyFixitiesModuleWith (extendFixityTable (fixitiesFromModule ast) defaultFixityTable) ast)
 
 createModuleExWithFixities :: [(String, Fixity)] -> Located (HsModule GhcPs) -> ModuleEx
 createModuleExWithFixities fixities ast =
-  ModuleEx (applyFixities (fixitiesFromModule ast ++ fixities) ast)
+  ModuleEx (applyFixitiesModuleWith (mkFixityTable (fixitiesFromModule ast ++ fixities)) ast)
 
 impliedEnables :: Extension -> [Extension]
 impliedEnables ext = case Data.List.lookup ext extensionImplications of
@@ -213,8 +221,8 @@ parseModuleEx flags file str = timedIO "Parse" file $ runExceptT $ do
       if not $ null errs then
         ExceptT $ parseFailureErr dynFlags str file str $ NE.fromList errs
       else do
-        let fixes = fixitiesFromModule a ++ ghcFixitiesFromParseFlags flags
-        pure $ ModuleEx (applyFixities fixes a)
+        let table = extendFixityTable (fixitiesFromModule a) (fixityTableFromParseFlags flags)
+        pure $ ModuleEx (applyFixitiesModuleWith table a)
     PFailed s ->
       ExceptT $ parseFailureErr dynFlags str file str $ NE.fromList . bagToList . getMessages  $ GhcPsMessage <$> snd (getPsMessages s)
   where
