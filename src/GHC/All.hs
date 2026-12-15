@@ -17,7 +17,9 @@ import Util
 import Data.Char
 import Data.List
 import Data.List.NonEmpty qualified as NE
+import Data.HashSet qualified as Set
 import Data.List.Extra
+import Data.Maybe (mapMaybe)
 import Timing
 import Language.Preprocessor.Cpphs
 import System.IO.Extra
@@ -89,9 +91,36 @@ data ParseError = ParseError
     }
 
 -- | Result of 'parseModuleEx', representing a parsed module.
-newtype ModuleEx = ModuleEx {
-    ghcModule :: Located (HsModule GhcPs)
+data ModuleEx = ModuleEx {
+    ghcModule :: Located (HsModule GhcPs),
+    -- | Cached header + first-decl @LANGUAGE@ pragmas, computed lazily once.
+    modLangPragmas :: [(LEpaComment, [String])],
+    -- | Cached header + first-decl @OPTIONS_GHC@ / @OPTIONS@ pragmas.
+    modOptFlags :: [(LEpaComment, [String])],
+    -- | Cached flat list of extension names from 'modLangPragmas'.
+    modLangExts :: [String],
+    -- | Cached set of extension names from 'modLangPragmas'.
+    modLangExtSet :: Set.HashSet String,
+    -- | Cached parsed 'Extension' values from 'modLangPragmas'.
+    modParsedExts :: [Extension]
 }
+
+mkModuleEx :: Located (HsModule GhcPs) -> ModuleEx
+mkModuleEx ast = ModuleEx
+    { ghcModule = ast
+    , modLangPragmas = lp
+    , modOptFlags = flags allPs
+    , modLangExts = flatExts
+    , modLangExtSet = Set.fromList flatExts
+    , modParsedExts = mapMaybe readExtension flatExts
+    }
+  where
+    allPs = pragmas (comments (hsmodAnn (hsmodExt (unLoc ast)))) ++ pragmas firstDeclAnns
+    firstDeclAnns = case hsmodDecls (unLoc ast) of
+        [] -> EpaCommentsBalanced [] []
+        L ann _ : _ -> comments ann
+    lp = languagePragmas allPs
+    flatExts = concatMap snd lp
 
 -- | Extract a complete list of all the comments in a module.
 ghcComments :: ModuleEx -> [LEpaComment]
@@ -164,7 +193,7 @@ createModuleEx = createModuleExWithFixities (map toFixity defaultFixities)
 
 createModuleExWithFixities :: [(String, Fixity)] -> Located (HsModule GhcPs) -> ModuleEx
 createModuleExWithFixities fixities ast =
-  ModuleEx (applyFixities (fixitiesFromModule ast ++ fixities) ast)
+  mkModuleEx (applyFixities (fixitiesFromModule ast ++ fixities) ast)
 
 impliedEnables :: Extension -> [Extension]
 impliedEnables ext = case Data.List.lookup ext extensionImplications of
@@ -214,7 +243,7 @@ parseModuleEx flags file str = timedIO "Parse" file $ runExceptT $ do
         ExceptT $ parseFailureErr dynFlags str file str $ NE.fromList errs
       else do
         let fixes = fixitiesFromModule a ++ ghcFixitiesFromParseFlags flags
-        pure $ ModuleEx (applyFixities fixes a)
+        pure $ mkModuleEx (applyFixities fixes a)
     PFailed s ->
       ExceptT $ parseFailureErr dynFlags str file str $ NE.fromList . bagToList . getMessages  $ GhcPsMessage <$> snd (getPsMessages s)
   where

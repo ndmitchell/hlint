@@ -33,7 +33,7 @@
 
 module Hint.Pragma(pragmaHint) where
 
-import Hint.Type(ModuHint,Idea(..),Severity(..),toSSAnc,rawIdea,modComments,firstDeclComments)
+import Hint.Type(ModuHint,Idea(..),Severity(..),toSSAnc,rawIdea,modLangPragmas,modOptFlags)
 import Data.List.Extra
 import Data.List.NonEmpty qualified as NE
 import Data.Maybe
@@ -49,13 +49,8 @@ import GHC.Driver.Session
 
 pragmaHint :: ModuHint
 pragmaHint _ modu =
-  -- Comments appearing without a line-break before the first
-  -- declaration in a module are now associated with the declaration
-  -- not the module so to be safe, look also at `firstDeclComments
-  -- modu` (https://gitlab.haskell.org/ghc/ghc/-/merge_requests/9517).
-  let ps = pragmas (modComments modu) ++ pragmas (firstDeclComments modu)
-      opts = flags ps
-      lang = languagePragmas ps in
+  let opts = modOptFlags modu
+      lang = modLangPragmas modu in
     languageDupes lang ++ optToPragma opts lang
 
 optToPragma :: [(LEpaComment, [String])]

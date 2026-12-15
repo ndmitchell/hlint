@@ -262,7 +262,7 @@ data T = MkT -- @NoRefactor: refactor requires GHC >= 9.6.1
 
 module Hint.Extensions(extensionsHint) where
 
-import Hint.Type(ModuHint,rawIdea,Severity(Warning),Note(..),toSSAnc,ghcModule,modComments,firstDeclComments)
+import Hint.Type(ModuHint,rawIdea,Severity(Warning),Note(..),toSSAnc,ghcModule,modLangPragmas,modParsedExts)
 import Extension
 
 import Data.Generics.Uniplate.DataOnly
@@ -310,13 +310,7 @@ extensionsHint _ x =
             [ Note $ "Extension " ++ s ++ " is " ++ reason x
             | (s, Just x) <- explainedRemovals])
         [ModifyComment (toSSAnc (mkLanguagePragmas sl exts)) newPragma]
-    | (L sl _,  exts) <-
-      -- Comments appearing without an empty line before the first
-      -- declaration in a module are now associated with the
-      -- declaration not the module so to be safe, look also at
-      -- `firstDeclComments x`
-      -- (https://gitlab.haskell.org/ghc/ghc/-/merge_requests/9517).
-      languagePragmas $ pragmas (modComments x) ++ pragmas (firstDeclComments x)
+    | (L sl _,  exts) <- modLangPragmas x
     , let before = [(x, readExtension x) | x <- exts]
     , let after = filter (maybe True (`Set.member` keep) . snd) before
     , before /= after
@@ -336,16 +330,7 @@ extensionsHint _ x =
 
     -- All the extensions defined to be used.
     extensions :: Set Extension
-    extensions = Set.fromList $
-      concatMap
-      (mapMaybe readExtension . snd)
-      (languagePragmas
-        (pragmas (modComments x) ++ pragmas (firstDeclComments x)))
-      -- Comments appearing without an empty line before the first
-      -- declaration in a module are now associated with the
-      -- declaration not the module so to be safe, look also at
-      -- `firstDeclComments x`
-      -- (https://gitlab.haskell.org/ghc/ghc/-/merge_requests/9517).
+    extensions = Set.fromList (modParsedExts x)
 
     -- Those extensions we detect to be useful.
     useful :: Set Extension

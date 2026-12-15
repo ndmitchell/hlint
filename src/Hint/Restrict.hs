@@ -21,7 +21,7 @@ foo = nub s
 </TEST>
 -}
 
-import Hint.Type(ModuHint,ModuleEx(..),Idea(..),Severity(..),warn,rawIdea,modComments,firstDeclComments)
+import Hint.Type(ModuHint,ModuleEx(..),Idea(..),Severity(..),warn,rawIdea)
 import Config.Type
 import Util
 
@@ -54,16 +54,8 @@ import GHC.Util
 -- FIXME: The settings should be partially applied, but that's hard to orchestrate right now
 restrictHint :: [Setting] -> ModuHint
 restrictHint settings scope m =
-    -- Comments appearing without an empty line before the first
-    -- declaration in a module are now associated with the declaration
-    -- not the module so to be safe, look also at `firstDeclComments
-    -- modu`
-    -- (https://gitlab.haskell.org/ghc/ghc/-/merge_requests/9517).
-    let annsMod = modComments m
-        annsFirstDecl = firstDeclComments m
-        ps   = pragmas annsMod ++ pragmas annsFirstDecl
-        opts = flags ps
-        exts = languagePragmas ps in
+    let opts = modOptFlags m
+        exts = modLangPragmas m in
     checkPragmas modu opts exts rOthers ++
     maybe [] (checkImports modu $ hsmodImports (unLoc (ghcModule m))) (Map.lookup RestrictModule rOthers) ++
     checkFunctions scope modu (hsmodDecls (unLoc (ghcModule m))) rFunction
