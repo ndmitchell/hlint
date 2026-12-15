@@ -69,13 +69,11 @@ readMatch :: [HintRule] -> Scope -> ModuleEx -> LHsDecl GhcPs -> [Idea]
 readMatch settings = findIdeas (concatMap readRule settings)
 
 readRule :: HintRule -> [HintRule]
-readRule m@HintRule{ hintRuleLHS=(stripLocs . unextendInstances -> hintRuleLHS)
-                    , hintRuleRHS=(stripLocs . unextendInstances -> hintRuleRHS)
-                    , hintRuleSide=((stripLocs . unextendInstances <$>) -> hintRuleSide)
-                    } =
-   (:) m{ hintRuleLHS=extendInstances hintRuleLHS
-        , hintRuleRHS=extendInstances hintRuleRHS
-        , hintRuleSide=extendInstances <$> hintRuleSide } $ do
+readRule m@HintRule{ hintRuleLHS=(unextendInstances -> hintRuleLHS)
+                   , hintRuleRHS=(unextendInstances -> hintRuleRHS)
+                   , hintRuleSide=((unextendInstances <$>) -> hintRuleSide)
+                   } =
+   (:) m $ do
     (l, v1) <- dotVersion hintRuleLHS
     (r, v2) <- dotVersion hintRuleRHS
 

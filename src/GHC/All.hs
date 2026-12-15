@@ -8,6 +8,7 @@ module GHC.All(
     ParseError(..), ModuleEx(..),
     parseModuleEx, createModuleEx, createModuleExWithFixities, ghcComments, modComments, firstDeclComments,
     parseExpGhcWithMode, parseImportDeclGhcWithMode, parseDeclGhcWithMode,
+    parseExpConfig, parseImportDeclConfig, parseDeclConfig,
     ) where
 
 import GHC.Driver.Ppr
@@ -24,6 +25,10 @@ import System.IO.Extra
 import Fixity
 import Extension
 import GHC.Data.FastString
+import GHC.Data.StringBuffer (stringToStringBuffer)
+import GHC.Driver.Config.Parser (initParserOpts)
+import GHC.Parser qualified
+import GHC.Parser.PostProcess (runPV, unECP)
 
 import GHC.Hs hiding (comments)
 import GHC.Types.SrcLoc
@@ -154,6 +159,36 @@ parseDeclGhcWithMode parseMode s =
   let fixities = ghcFixitiesFromParseFlags parseMode
   in case parseDeclaration s $ parseModeToFlags parseMode of
     POk pst a -> POk pst $ applyFixities fixities a
+    f@PFailed{} -> f
+
+-- | Pre-built parser options and fixities for YAML hint configuration
+--   expressions, declarations, and imports (built once per process).
+{-# NOINLINE configParserOpts #-}
+configParserOpts :: ParserOpts
+configParserOpts =
+  initParserOpts $ parseModeToFlags defaultParseFlags{enabledExtensions = configExtensions, disabledExtensions = []}
+
+{-# NOINLINE configFixities #-}
+configFixities :: [(String, GHC.Types.Fixity.Fixity)]
+configFixities = ghcFixitiesFromParseFlags defaultParseFlags
+
+configFakeLoc :: RealSrcLoc
+configFakeLoc = mkRealSrcLoc (fsLit "<interactive>") 1 1
+
+parseExpConfig :: String -> ParseResult (LHsExpr GhcPs)
+parseExpConfig s =
+  case unP (GHC.Parser.parseExpression >>= runPV . unECP) (initParserState configParserOpts (stringToStringBuffer s) configFakeLoc) of
+    POk pst a -> POk pst $ applyFixities configFixities a
+    f@PFailed{} -> f
+
+parseImportDeclConfig :: String -> ParseResult (LImportDecl GhcPs)
+parseImportDeclConfig s =
+  unP GHC.Parser.parseImport (initParserState configParserOpts (stringToStringBuffer s) configFakeLoc)
+
+parseDeclConfig :: String -> ParseResult (LHsDecl GhcPs)
+parseDeclConfig s =
+  case unP GHC.Parser.parseDeclaration (initParserState configParserOpts (stringToStringBuffer s) configFakeLoc) of
+    POk pst a -> POk pst $ applyFixities configFixities a
     f@PFailed{} -> f
 
 -- | Create a 'ModuleEx' from a GHC module. It is assumed the incoming
