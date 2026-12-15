@@ -123,6 +123,20 @@ data Dict' c a where Dict' :: (c a) => Dict' c a
 
 -- issue1501: Redundant bracket hint resulted in a parse error
 x = f $ \(Proxy @a) -> True
+
+-- issue1573: an application ending in a block argument swallows whatever follows it
+{-# LANGUAGE BlockArguments #-} \
+f = ((const 1 \_ -> ()) +)
+issue1573 = ((f do x) +)
+issue1573 = ((f x \case _ -> y) `g`)
+issue1573 = a + (f \x -> x) + b
+issue1573 = (f \x -> x) y
+issue1573 = (f \x -> x) :: Int
+issue1573 = if (f \x -> x) then y else z
+issue1573 = case (f \x -> x) of _ -> y
+issue1573 = (+ (f \x -> x)) -- (+ f \x -> x)
+issue1573 = if x then y else (f \x -> x) -- if x then y else f \x -> x
+issue1573 = [(f \x -> x)] -- [f \x -> x]
 </TEST>
 -}
 
