@@ -73,8 +73,9 @@ instance Brackets (LocatedA (HsExpr GhcPs)) where
 
   needBracket i parent child -- Note: i is the index in children, not in the AST.
      | isAtom child = False
+     | L _ HsApp{} <- child, not $ isAtomOrApp child, followedInParent = True
      | isSection parent, L _ HsApp{} <- child = False
-     | L _ OpApp{} <- parent, L _ HsApp{} <- child, i /= 0 || isAtomOrApp child = False
+     | L _ OpApp{} <- parent, L _ HsApp{} <- child = False
      | L _ ExplicitList{} <- parent = False
      | L _ ExplicitTuple{} <- parent = False
      | L _ HsIf{} <- parent, isAnyApp child = False
@@ -92,14 +93,29 @@ instance Brackets (LocatedA (HsExpr GhcPs)) where
 
      | L _ HsPar{} <- parent = False
      | otherwise = True
+     where
+       -- Can the child be followed by more of the parent? If so, a child
+       -- ending in a block argument would swallow it once unbracketed. For
+       -- operators we can't see what follows the parent, so assume something
+       -- might, e.g. @a + (f \x -> x) + b@.
+       followedInParent = case parent of
+         L _ SectionL{} -> True
+         L _ OpApp{} -> True
+         L _ HsApp{} -> i == 0
+         L _ ExprWithTySig{} -> True
+         L _ HsIf{} -> i /= 2
+         L _ HsCase{} -> i == 0
+         _ -> False
 
   findType _ = Expr
 
--- | Am I an HsApp such that having me in an infix doesn't require brackets.
+-- | Am I an HsApp such that having me followed by something (an infix operator,
+--   another argument, a type signature, ...) doesn't require brackets.
 --   Before BlockArguments that was _all_ HsApps. Now, imagine:
 --
 --   (f \x -> x) *> ...
 --   (f do x) *> ...
+--   ((f \x -> x) +)
 isAtomOrApp :: LocatedA (HsExpr GhcPs) -> Bool
 isAtomOrApp x | isAtom x = True
 isAtomOrApp (L _ (HsApp _ _ x)) = isAtomOrApp x
