@@ -129,14 +129,17 @@ x = f $ \(Proxy @a) -> True
 -}
 
 
-module Hint.Bracket(bracketHint) where
+module Hint.Bracket(bracketHint, bracketExpr, bracketExprParCheck, dollarOne, bracketDeclNonExpr, isAnnOrSpliceDecl) where
 
 import Data.List qualified as List
 import Hint.Type(DeclHint,Idea(..),rawIdea,warn,suggest,Severity(..),toRefactSrcSpan,toSSA)
 import GHC.Util.Traverse
 import Refact.Types
 
+import GHC.Data.FastString (FastString, fsLit)
 import GHC.Hs
+import GHC.Types.Name.Occurrence (occNameFS)
+import GHC.Types.Name.Reader (RdrName(..))
 import GHC.Utils.Outputable
 import GHC.Types.SrcLoc
 import GHC.Util
@@ -147,9 +150,7 @@ bracketHint :: DeclHint
 bracketHint _ _ x =
   revFast $
     let !acc1 = List.foldl' (flip (bracketExpr True)) [] (topExprs x)
-        !acc2 = List.foldl' (flip (bracketType False)) acc1 (topTypes x)
-        !acc3 = List.foldl' (flip (bracketPat False)) acc2 (declTopPats x)
-     in List.foldl' (\acc fld -> List.foldl' (flip (:)) acc (fieldDecl fld)) acc3 (declConDeclFields x)
+     in bracketDeclNonExpr x acc1
    where
      revFast [] = []
      revFast [a] = [a]
@@ -163,6 +164,18 @@ bracketHint _ _ x =
      topExprs (L _ (SpliceD _ (SpliceDecl _ (L _ (HsUntypedSpliceExpr _ e)) _))) = [stripTopPar e]
      topExprs d = declTopExprs d
 
+isAnnOrSpliceDecl :: LHsDecl GhcPs -> Bool
+isAnnOrSpliceDecl (L _ AnnD{}) = True
+isAnnOrSpliceDecl (L _ SpliceD{}) = True
+isAnnOrSpliceDecl _ = False
+{-# INLINE isAnnOrSpliceDecl #-}
+
+bracketDeclNonExpr :: LHsDecl GhcPs -> [Idea] -> [Idea]
+bracketDeclNonExpr x !acc0 =
+  let !acc1 = List.foldl' (flip (bracketType False)) acc0 (topTypes x)
+      !acc2 = List.foldl' (flip (bracketPat False)) acc1 (declTopPats x)
+   in List.foldl' (\acc fld -> List.foldl' (flip (:)) acc (fieldDecl fld)) acc2 (declConDeclFields x)
+  where
      -- Remove single-atom contexts like @(c) => ...@ from declaration contexts
      -- before extracting top-level types (without touching expressions/patterns).
      topTypes (L loc (TyClD ext d)) = declTopTypes (L loc (TyClD ext (stripTyClCtx d)))
@@ -191,6 +204,37 @@ bracketHint _ _ x =
      stripCon (L l c@ConDeclGADT{con_mb_cxt = Just ctx}) = L l c{con_mb_cxt = Just (stripCtx ctx)}
      stripCon (L l c@ConDeclH98{con_mb_cxt = Just ctx}) = L l c{con_mb_cxt = Just (stripCtx ctx)}
      stripCon c = c
+
+-- | Check whether a parenthesized expression @v@ (with @hasParent@, child
+--   index @i@, parent @o@) triggers a redundant-bracket hint. Returns
+--   @Just (depth, idea)@ where @depth >= 1@ is the number of enclosing
+--   'HsPar' layers stripped by 'remParens'', so a fused walker knows how many
+--   nested 'HsPar' nodes to skip checking for redundant brackets.
+bracketExprParCheck :: Bool -> Bool -> Int -> LHsExpr GhcPs -> LHsExpr GhcPs -> Maybe (Int, Idea)
+bracketExprParCheck root hasParent i o v = case stripPars 0 v of
+  (0, _) -> Nothing
+  (depth, x)
+    | not hasParent
+    , root || isAtom x
+    , not (isPartialAtom Nothing x) ->
+        Just (depth, (if isAtom x then bracketError else bracketWarning) msg v x)
+    | hasParent
+    , isAtom x
+    , not (isPartialAtom (Just o) x) ->
+        Just (depth, bracketError msg v x)
+    | hasParent
+    , not (needBracket i o x)
+    , not (isPartialAtom (Just o) x)
+    , not (exprHasSplicePat o) ->
+        let typ = findType v
+            r = Replace typ (toSSA v) [("x", toSSA x)] "x"
+         in Just (depth, rawIdea Suggestion msg (getLocA v) (prettyExpr o) (Just (prettyExpr (replaceNthExpr i x o))) [] [r])
+    | otherwise -> Nothing
+  where
+    msg = "Redundant bracket"
+    stripPars !d e = case remParen e of
+      Just e' -> stripPars (d + 1) e'
+      Nothing -> (d, e)
 
 -- | Strict single-pass expression bracket + dollar checker.
 bracketExpr :: Bool -> LHsExpr GhcPs -> [Idea] -> [Idea]
@@ -340,41 +384,51 @@ fieldDecl o@(L loc f@ConDeclField{cd_fld_type=v@(L l (HsParTy _ c))}) =
      ppr_names ns = sep (punctuate comma (map ppr ns))
 fieldDecl _ = []
 
+fmapOpFS :: FastString
+fmapOpFS = fsLit "<$>"
+
+isFmapOp :: LHsExpr GhcPs -> Bool
+isFmapOp (L _ (HsVar _ (L _ (Unqual occ)))) = occNameFS occ == fmapOpFS
+isFmapOp _ = False
+{-# INLINE isFmapOp #-}
+
 -- This function relies heavily on fixities having been applied to the
 -- raw parse tree.
 dollarOne :: LHsExpr GhcPs -> [Idea] -> [Idea]
 dollarOne x !acc = case x of
-  L _ OpApp{} -> List.foldl' (flip (:)) acc (f x)
-  L _ (HsApp _ (L _ (HsPar _ (L _ SectionL{}))) _) -> List.foldl' (flip (:)) acc (f x)
+  L l (OpApp _ a d b) ->
+    let !acc1 =
+          if isDol d
+            then
+              let y = noLocA (HsApp noExtField a b) :: LHsExpr GhcPs
+               in if not (needBracket 0 y a) && not (needBracket 1 y b) && not (isPartialAtom (Just x) b)
+                    then
+                      let r = Replace Expr (toSSA x) [("a", toSSA a), ("b", toSSA b)] "a b"
+                       in (suggest "Redundant $" (reLoc x) (reLoc y) [r]){ideaSpan = locA (getLoc d)} : acc
+                    else acc
+            else acc
+        !acc2 = checkMovePar (L l . OpApp noExtField a d) b acc1
+        !acc3 = checkMovePar (\lhs -> L l (OpApp noExtField lhs d b)) a acc2
+     in case a of
+          L locPar (HsPar _ o1@(L locNoPar (OpApp _ _ (isDot -> True) _)))
+            | isFmapOp d ->
+                let y = noLocA (OpApp noExtField o1 d b) :: LHsExpr GhcPs
+                    r = Replace Expr (toRefactSrcSpan (locA locPar)) [("a", toRefactSrcSpan (locA locNoPar))] "a"
+                 in (suggest "Redundant bracket" (reLoc x) (reLoc y) [r]){ideaSpan = locA locPar} : acc3
+          _ -> acc3
+  L _ (HsApp _ (L _ (HsPar _ (L _ (SectionL _ a b)))) c) ->
+    let y = noLocA $ OpApp noExtField a b c :: LHsExpr GhcPs
+        r = Replace Expr (toSSA x) [("x", toSSA a), ("op", toSSA b), ("y", toSSA c)] "x op y"
+     in suggest "Redundant section" (reLoc x) (reLoc y) [r] : acc
   _ -> acc
   where
-    f x = [ (suggest "Redundant $" (reLoc x) (reLoc y) [r]){ideaSpan = locA (getLoc d)} | L _ (OpApp _ a d b) <- [x], isDol d
-            , let y = noLocA (HsApp noExtField a b) :: LHsExpr GhcPs
-            , not $ needBracket 0 y a
-            , not $ needBracket 1 y b
-            , not $ isPartialAtom (Just x) b
-            , let r = Replace Expr (toSSA x) [("a", toSSA a), ("b", toSSA b)] "a b"]
-          ++
-          [ suggest "Move brackets to avoid $" (reLoc x) (reLoc (t y)) [r]
-            |(t, e@(L _ (HsPar _ (L _ (OpApp _ a1 op1 a2))))) <- splitInfix x
-            , isDol op1
-            , isVar a1 || isApp a1 || isPar a1, not $ isAtom a2
-            , varToStr a1 /= "select" -- special case for esqueleto, see #224
-            , let y = noLocA $ HsApp noExtField a1 (nlHsPar a2)
-            , let r = Replace Expr (toSSA e) [("a", toSSA a1), ("b", toSSA a2)] "a (b)" ]
-          ++  -- Special case of (v1 . v2) <$> v3
-          [ (suggest "Redundant bracket" (reLoc x) (reLoc y) [r]){ideaSpan = locA locPar}
-          | L _ (OpApp _ (L locPar (HsPar _ o1@(L locNoPar (OpApp _ _ (isDot -> True) _)))) o2 v3) <- [x], varToStr o2 == "<$>"
-          , let y = noLocA (OpApp noExtField o1 o2 v3) :: LHsExpr GhcPs
-          , let r = Replace Expr (toRefactSrcSpan (locA locPar)) [("a", toRefactSrcSpan (locA locNoPar))] "a"]
-          ++
-          [ suggest "Redundant section" (reLoc x) (reLoc y) [r]
-          | L _ (HsApp _ (L _ (HsPar _ (L _ (SectionL _ a b)))) c) <- [x]
-          -- , error $ show (unsafePrettyPrint a, gshow b, unsafePrettyPrint c)
-          , let y = noLocA $ OpApp noExtField a b c :: LHsExpr GhcPs
-          , let r = Replace Expr (toSSA x) [("x", toSSA a), ("op", toSSA b), ("y", toSSA c)] "x op y"]
-
-splitInfix :: LHsExpr GhcPs -> [(LHsExpr GhcPs -> LHsExpr GhcPs, LHsExpr GhcPs)]
-splitInfix (L l (OpApp _ lhs op rhs)) =
-  [(L l . OpApp noExtField lhs op, rhs), (\lhs -> L l (OpApp noExtField lhs op rhs), lhs)]
-splitInfix _ = []
+    checkMovePar t e@(L _ (HsPar _ (L _ (OpApp _ a1 op1 a2)))) !a
+      | isDol op1
+      , isVar a1 || isApp a1 || isPar a1
+      , not (isAtom a2)
+      , varToStr a1 /= "select" -- special case for esqueleto, see #224
+      = let y = noLocA $ HsApp noExtField a1 (nlHsPar a2)
+            r = Replace Expr (toSSA e) [("a", toSSA a1), ("b", toSSA a2)] "a (b)"
+         in suggest "Move brackets to avoid $" (reLoc x) (reLoc (t y)) [r] : a
+    checkMovePar _ _ !a = a
+    {-# INLINE checkMovePar #-}

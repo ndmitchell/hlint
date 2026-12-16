@@ -114,7 +114,7 @@ f = map (\s -> MkFoo s 0 s) ["a","b","c"]
 -}
 
 
-module Hint.Lambda(lambdaHint) where
+module Hint.Lambda(lambdaHint, lambdaExp, lambdaDeclBinds) where
 
 import Hint.Type (DeclHint, Idea, Note(RequiresExtension), suggest, warn, toSS, toSSA, suggestN, ideaNote, substVars, toRefactSrcSpan)
 import Data.List.Extra
@@ -142,7 +142,7 @@ import GHC.Util.View
 lambdaHint :: DeclHint
 lambdaHint _ _ x =
     revFast (foldl' (walkExpr Nothing) [] (declTopExprs x))
-    ++ concatMap (uncurry lambdaBind) binds
+    ++ lambdaDeclBinds x
   where
     revFast [] = []
     revFast [a] = [a]
@@ -152,6 +152,9 @@ lambdaHint _ _ x =
         let !acc1 = foldl' (flip (:)) acc (lambdaExp parent e)
          in foldlExprChildren (walkExpr (Just e)) acc1 e
 
+lambdaDeclBinds :: LHsDecl GhcPs -> [Idea]
+lambdaDeclBinds x = concatMap (uncurry lambdaBind) binds
+  where
     binds =
         ( case x of
             -- Turn a top-level HsBind under a ValD into an LHsBind.

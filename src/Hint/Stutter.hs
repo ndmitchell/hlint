@@ -92,7 +92,7 @@ qualifierDisambiguates scope name occ =
 -- @Map.Map@? A qualifier that is a full module name, as in @Data.Map.Map@, is
 -- how you tell two modules' @Map@s apart, so it does not count.
 stutters :: RdrName -> Bool
-stutters (Qual modu occ) = moduleNameString modu == occNameString occ
+stutters (Qual modu occ) = moduleNameFS modu == occNameFS occ
 stutters _ = False
 
 -- | Spell out what has to change for the qualifier to go away, which is nothing

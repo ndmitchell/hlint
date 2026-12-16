@@ -16,7 +16,7 @@ no = -x
 -}
 
 {-# LANGUAGE BangPatterns #-}
-module Hint.Negation(negationParensHint) where
+module Hint.Negation(negationParensHint, negatedOp) where
 
 import Hint.Type(DeclHint,Idea(..),rawIdea,toSSA)
 import Config.Type
