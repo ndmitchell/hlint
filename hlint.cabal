@@ -151,6 +151,7 @@ library
     Hint.Pattern
     Hint.Pragma
     Hint.Restrict
+    Hint.Semantics
     Hint.Smell
     Hint.Stutter
     Hint.Type
