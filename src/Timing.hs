@@ -2,7 +2,7 @@
 
 module Timing(
     timed, timedIO,
-    startTimings,
+    startTimings, stopTimings,
     printTimings
     ) where
 
@@ -25,34 +25,38 @@ type Item = String
 useTimingsRef :: IORef Bool
 useTimingsRef = unsafePerformIO $ newIORef False
 
-{-# NOINLINE useTimings #-}
-useTimings :: Bool
-useTimings = unsafePerformIO $ readIORef useTimingsRef
-
 {-# NOINLINE timings #-}
 timings :: IORef (Map.HashMap (Category, Item) Seconds)
 timings = unsafePerformIO $ newIORef Map.empty
 
 {-# NOINLINE timed #-}
 timed :: Category -> Item -> a -> a
-timed c i x = if not useTimings then x else unsafePerformIO $ timedIO c i $ evaluate x
+timed c i x =
+    if not (unsafeDupablePerformIO (readIORef useTimingsRef))
+        then x
+        else unsafePerformIO $ timedIO c i $ evaluate x
 
 
 timedIO :: Category -> Item -> IO a -> IO a
-timedIO c i x = if not useTimings then x else do
-    let quiet = c == "Hint"
-    unless quiet $ whenLoud $ do
-        putStr $ "# " ++ c ++ " of " ++ i ++ "... "
-        hFlush stdout
-    (time, x) <- duration x
-    atomicModifyIORef'_ timings $ Map.insertWith (+) (c, i) time
-    unless quiet $ whenLoud $ putStrLn $ "took " ++ showDuration time
-    pure x
+timedIO c i x = do
+    enabled <- readIORef useTimingsRef
+    if not enabled then x else do
+        let quiet = c == "Hint"
+        unless quiet $ whenLoud $ do
+            putStr $ "# " ++ c ++ " of " ++ i ++ "... "
+            hFlush stdout
+        (time, res) <- duration x
+        atomicModifyIORef'_ timings $ Map.insertWith (+) (c, i) time
+        unless quiet $ whenLoud $ putStrLn $ "took " ++ showDuration time
+        pure res
 
 startTimings :: IO ()
 startTimings = do
     writeIORef useTimingsRef True
     writeIORef timings Map.empty
+
+stopTimings :: IO ()
+stopTimings = writeIORef useTimingsRef False
 
 printTimings :: IO ()
 printTimings = do
