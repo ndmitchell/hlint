@@ -106,12 +106,16 @@ import GHC.Types.Name.Reader
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 
 smellModuleHint :: [Setting] -> ModuHint
-smellModuleHint settings scope m =
-  let (L _ mod) = ghcModule m
-      imports = hsmodImports mod
-      sm = smells settings in
-  manyImportsHint sm imports ++
-  concatMap (explicitImportLengthHint sm) imports
+smellModuleHint settings =
+  if Map.null sm
+    then \_ _ -> []
+    else \_ m ->
+      let (L _ mod) = ghcModule m
+          imports = hsmodImports mod
+      in manyImportsHint sm imports ++
+         concatMap (explicitImportLengthHint sm) imports
+  where
+    sm = smells settings
 
 manyImportsHint :: Map SmellType Int -> [LImportDecl GhcPs] -> [Idea]
 manyImportsHint sm imports =
@@ -137,12 +141,16 @@ explicitImportLengthHint sm imp@(L _ decl) =
     Nothing -> []
 
 smellHint :: [Setting] -> DeclHint
-smellHint settings scope m d =
-  sniff smellLongFunctions SmellLongFunctions ++
-  sniff smellLongTypeLists SmellLongTypeLists ++
-  sniff smellManyArgFunctions SmellManyArgFunctions
+smellHint settings =
+  if Map.null sm
+    then \_ _ _ -> []
+    else \_ _ d ->
+      sniff d smellLongFunctions SmellLongFunctions ++
+      sniff d smellLongTypeLists SmellLongTypeLists ++
+      sniff d smellManyArgFunctions SmellManyArgFunctions
   where
-    sniff f t = fmap (\i -> i {ideaTo = Nothing }) . take 1 $ maybe [] (f d) $ Map.lookup t (smells settings)
+    sm = smells settings
+    sniff d f t = fmap (\i -> i {ideaTo = Nothing }) . take 1 $ maybe [] (f d) $ Map.lookup t sm
 
 smellLongFunctions :: LHsDecl GhcPs -> Int -> [Idea]
 smellLongFunctions d n = [ idea

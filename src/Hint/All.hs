@@ -2,7 +2,7 @@
 
 module Hint.All(
     Hint(..), ModuHint,
-    resolveHints, hintRules, builtinHints, allBuiltinHints
+    resolveHints, hintRules, builtinHints, builtinHintsWith, allBuiltinHints, allBuiltinHintsWith
     ) where
 
 import Data.Monoid
@@ -85,23 +85,41 @@ builtin x = case x of
         mods f = mempty{hintModules=const $ wrap . f}
 
 -- | A list of builtin hints, currently including entries such as @\"List\"@ and @\"Bracket\"@.
+-- | Like 'builtin', with the run's settings already applied to hints that
+--   index settings (restrict, fixities, smell) so that index is shared across
+--   all modules in a run.
+builtinWith :: [Setting] -> HintBuiltin -> Hint
+builtinWith settings x = case x of
+    HintRestrict -> let f = restrictHint settings in mempty{hintModule = const f}
+    HintFixities -> let f = fixitiesHint settings in mempty{hintDecl = const f}
+    HintSmell    -> let fd = smellHint settings; fm = smellModuleHint settings in mempty{hintDecl = const fd, hintModule = const fm}
+    _            -> builtin x
+
 builtinHints :: [(String, Hint)]
 builtinHints = [(drop 4 $ show h, builtin h) | h <- enumerate]
+
+-- | Like 'builtinHints', with the run's settings pre-applied.
+builtinHintsWith :: [Setting] -> [(String, Hint)]
+builtinHintsWith settings = [(drop 4 $ show h, builtinWith settings h) | h <- enumerate]
 
 fusedBuiltinNames :: [String]
 fusedBuiltinNames = ["List", "Monad", "Lambda", "Negation", "Bracket", "NumLiteral"]
 
--- | Resolve a list of requested builtin hint names. When all six
---   expression-walking builtins (@List@, @Monad@, @Lambda@, @Negation@,
---   @Bracket@, @NumLiteral@) are enabled, runs them in a single fused AST
---   traversal per declaration instead of six separate traversals.
 allBuiltinHints :: [String] -> [Hint]
-allBuiltinHints names
+allBuiltinHints = allBuiltinHintsWith []
+
+-- | Resolve a list of requested builtin hint names with settings pre-applied.
+--   When all six expression-walking builtins (@List@, @Monad@, @Lambda@,
+--   @Negation@, @Bracket@, @NumLiteral@) are enabled, runs them in a single
+--   fused AST traversal per declaration instead of six separate traversals.
+allBuiltinHintsWith :: [Setting] -> [String] -> [Hint]
+allBuiltinHintsWith settings names
   | all (`elem` names) fusedBuiltinNames =
       fusedHint : [resolveOne n | n <- names, n `notElem` fusedBuiltinNames]
   | otherwise = map resolveOne names
   where
-    resolveOne x = fromMaybe (error $ "Unknown builtin hints: HLint.Builtin." ++ x) $ lookup x builtinHints
+    builtins = builtinHintsWith settings
+    resolveOne x = fromMaybe (error $ "Unknown builtin hints: HLint.Builtin." ++ x) $ lookup x builtins
     fusedHint = mempty{hintDecl = const $ \scope modu ->
       let g = fusedExprDeclHint scope modu
        in timed "Hint" "Expr hints (fused)" . forceList . g}
