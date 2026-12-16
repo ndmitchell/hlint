@@ -1,7 +1,7 @@
 
 module Hint.All(
     Hint(..), ModuHint,
-    resolveHints, hintRules, builtinHints
+    resolveHints, hintRules, builtinHints, builtinHintsWith
     ) where
 
 import Data.Monoid
@@ -78,9 +78,23 @@ builtin x = case x of
         modu f = mempty{hintModule=const $ \a b -> wrap $ f a b}
         mods f = mempty{hintModules=const $ wrap . f}
 
+-- | Like 'builtin', with the run's settings already applied to hints that
+--   index settings (restrict, fixities, smell) so that index is shared across
+--   all modules in a run.
+builtinWith :: [Setting] -> HintBuiltin -> Hint
+builtinWith settings x = case x of
+    HintRestrict -> let f = restrictHint settings in mempty{hintModule = const f}
+    HintFixities -> let f = fixitiesHint settings in mempty{hintDecl = const f}
+    HintSmell    -> let fd = smellHint settings; fm = smellModuleHint settings in mempty{hintDecl = const fd, hintModule = const fm}
+    _            -> builtin x
+
 -- | A list of builtin hints, currently including entries such as @\"List\"@ and @\"Bracket\"@.
 builtinHints :: [(String, Hint)]
 builtinHints = [(drop 4 $ show h, builtin h) | h <- enumerate]
+
+-- | Like 'builtinHints', with the run's settings pre-applied.
+builtinHintsWith :: [Setting] -> [(String, Hint)]
+builtinHintsWith settings = [(drop 4 $ show h, builtinWith settings h) | h <- enumerate]
 
 -- | Transform a list of 'HintBuiltin' or 'HintRule' into a 'Hint'.
 resolveHints :: [Either HintBuiltin HintRule] -> Hint

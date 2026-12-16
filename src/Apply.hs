@@ -12,7 +12,7 @@ import Data.Monoid
 import GHC.All
 import Hint.All
 import GHC.Util
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Traverse (moduleAnnDecls)
 import Idea
 import Data.Tuple.Extra
 import Data.Either
@@ -97,7 +97,7 @@ applyHintsSingle settings hints cc m =
     f = nubOrd . filter (/= "")
     nm = scopeCreate (unLoc $ ghcModule m)
     mname = modName (ghcModule m)
-    extraCls = mapMaybe readPragma (universeBi (ghcModule m)) ++ concatMap readComment (ghcComments m)
+    extraCls = mapMaybe readPragma (moduleAnnDecls (ghcModule m)) ++ concatMap readComment (ghcComments m)
     classifyAll = case extraCls of
         [] -> classifyCompiled cc
         _ -> classify extraCls . classifyCompiled cc
@@ -119,7 +119,7 @@ applyHintsReal settings hints_ ms = concat $
         merge (order [] (hintModule hints settings nm m))
               (concat [order (maybeToList $ declName d) $ decHints d | d <- hsmodDecls $ unLoc $ ghcModule m])
     | (nm,m) <- mns
-    , let extraCls = mapMaybe readPragma (universeBi (ghcModule m)) ++ concatMap readComment (ghcComments m)
+    , let extraCls = mapMaybe readPragma (moduleAnnDecls (ghcModule m)) ++ concatMap readComment (ghcComments m)
     , seq (length extraCls) True -- to force any errors from readPragma or readComment
     , let classifyAll = case extraCls of
             [] -> classifyCompiled cc
@@ -136,7 +136,9 @@ applyHintsReal settings hints_ ms = concat $
 
 -- If the hint has said you RequiresExtension Foo, but Foo is enabled, drop the note
 removeRequiresExtensionNotes :: ModuleEx -> Idea -> Idea
-removeRequiresExtensionNotes m = \x -> x{ideaNote = filter keep $ ideaNote x}
+removeRequiresExtensionNotes m = \x -> case ideaNote x of
+        [] -> x
+        ns -> x{ideaNote = filter keep ns}
     where
         exts = Set.fromList $ concatMap snd $ languagePragmas $ pragmas (comments (hsmodAnn (hsmodExt . unLoc . ghcModule $ m)))
         keep (RequiresExtension x) = not $ x `Set.member` exts
@@ -174,8 +176,9 @@ parseModuleApplyPrepared pflags cc file src = do
 -- | Find which hints a list of settings implies.
 allHints :: [Setting] -> Hint
 allHints xs = mconcat $ hintRules [x | SettingMatchExp x <- xs] : map f builtin
-    where builtin = nubOrd $ concat [if x == "All" then map fst builtinHints else [x] | Builtin x <- xs]
-          f x = fromMaybe (error $ "Unknown builtin hints: HLint.Builtin." ++ x) $ lookup x builtinHints
+    where builtins = builtinHintsWith xs
+          builtin = nubOrd $ concat [if x == "All" then map fst builtins else [x] | Builtin x <- xs]
+          f x = fromMaybe (error $ "Unknown builtin hints: HLint.Builtin." ++ x) $ lookup x builtins
 
 
 ---------------------------------------------------------------------
