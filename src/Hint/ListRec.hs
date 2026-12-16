@@ -57,7 +57,6 @@ import Language.Haskell.Syntax.Extension
 import GHC.Util
 import Language.Haskell.GhclibParserEx.GHC.Hs.Pat
 import Language.Haskell.GhclibParserEx.GHC.Hs.Expr
-import Language.Haskell.GhclibParserEx.GHC.Hs.ExtendInstances
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 
@@ -104,25 +103,25 @@ matchListRec :: ListCase -> Maybe (String, Severity, LHsExpr GhcPs)
 matchListRec o@(ListCase vs nil (x, xs, cons))
     -- Suggest 'map'?
     | [] <- vs, varToStr nil == "[]", (L _ (OpApp _ lhs c rhs)) <- cons, varToStr c == ":"
-    , astEq (fromParen rhs) recursive, xs `notElem` vars lhs
+    , astEqExpr (fromParen rhs) recursive, xs `notElem` vars lhs
     = Just $ (,,) "map" Hint.Type.Warning $
       appsBracket [ strToVar "map", niceLambda [x] lhs, strToVar xs]
     -- Suggest 'foldr'?
     | [] <- vs, App2 op lhs rhs <- view cons
     , xs `notElem` (vars op ++ vars lhs) -- the meaning of xs changes, see #793
-    , astEq (fromParen rhs) recursive
+    , astEqExpr (fromParen rhs) recursive
     = Just $ (,,) "foldr" Suggestion $
       appsBracket [ strToVar "foldr", niceLambda [x] $ appsBracket [op,lhs], nil, strToVar xs]
     -- Suggest 'foldl'?
     | [v] <- vs, view nil == Var_ v, (L _ (HsApp _ r lhs)) <- cons
-    , astEq (fromParen r) recursive
+    , astEqExpr (fromParen r) recursive
     , xs `notElem` vars lhs
     = Just $ (,,) "foldl" Suggestion $
       appsBracket [ strToVar "foldl", niceLambda [v,x] lhs, strToVar v, strToVar xs]
     -- Suggest 'foldM'?
     | [v] <- vs, (L _ (HsApp _ ret res)) <- nil, isReturn ret, varToStr res == "()" || view res == Var_ v
     , [L _ (BindStmt _ (view -> PVar_ b1) e), L _ (BodyStmt _ (fromParen -> (L _ (HsApp _ r (view -> Var_ b2)))) _ _)] <- asDo cons
-    , b1 == b2, astEq r recursive, xs `notElem` vars e
+    , b1 == b2, astEqExpr r recursive, xs `notElem` vars e
     , name <- "foldM" ++ ['_' | varToStr res == "()"]
     = Just $ (,,) name Suggestion $
       appsBracket [strToVar name, niceLambda [v,x] e, strToVar v, strToVar xs]
@@ -191,11 +190,11 @@ delCons _ _ _ x = pure x
 eliminateArgs :: [String] -> LHsExpr GhcPs -> ([String], LHsExpr GhcPs)
 eliminateArgs ps cons = (remove ps, transform f cons)
   where
-    args = [zs | z : zs <- map fromApps $ universeApps cons, astEq z recursive]
+    args = [zs | z : zs <- map fromApps $ universeApps cons, astEqExpr z recursive]
     elim = [all (\xs -> length xs > i && view (xs !! i) == Var_ p) args | (i, p) <- zipFrom 0 ps] ++ repeat False
     remove = concat . zipWith (\b x -> [x | not b]) elim
 
-    f (fromApps -> x : xs) | astEq x recursive = apps $ x : remove xs
+    f (fromApps -> x : xs) | astEqExpr x recursive = apps $ x : remove xs
     f x = x
 
 
