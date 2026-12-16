@@ -1,6 +1,6 @@
 {-# LANGUAGE ImportQualifiedPost #-}
 
-module Apply(applyHints, applyHintFile, applyHintFiles) where
+module Apply(applyHints, applyHintFile, applyHintFilePreparedFlags, applyHintFiles) where
 
 import Control.Applicative
 import Data.Monoid
@@ -27,8 +27,13 @@ import Timing
 
 -- | Apply hints to a single file, you may have the contents of the file.
 applyHintFile :: ParseFlags -> [Setting] -> FilePath -> Maybe String -> IO [Idea]
-applyHintFile flags s file src = do
-    res <- parseModuleApply flags s file src
+applyHintFile flags s =
+    applyHintFilePreparedFlags (prepareParseFlags (parseFlagsAddFixities [x | Infix x <- s] flags)) s
+
+-- | Like 'applyHintFile', reusing 'PreparedParseFlags' across files.
+applyHintFilePreparedFlags :: PreparedParseFlags -> [Setting] -> FilePath -> Maybe String -> IO [Idea]
+applyHintFilePreparedFlags pflags s file src = do
+    res <- parseModuleApplyPrepared pflags s file src
     pure $ case res of
         Left err -> [err]
         Right m -> timed "Execute hints" file (forceList $ executeHints s [m])
@@ -37,7 +42,8 @@ applyHintFile flags s file src = do
 -- | Apply hints to multiple files, allowing cross-file hints to fire.
 applyHintFiles :: ParseFlags -> [Setting] -> [FilePath] -> IO [Idea]
 applyHintFiles flags s files = do
-    (err, ms) <- partitionEithers <$> mapM (\file -> parseModuleApply flags s file Nothing) files
+    let pflags = prepareParseFlags (parseFlagsAddFixities [x | Infix x <- s] flags)
+    (err, ms) <- partitionEithers <$> mapM (\file -> parseModuleApplyPrepared pflags s file Nothing) files
     pure $ err ++ timed "Execute hints" "all modules" (forceList $ executeHints s ms)
 
 
@@ -57,7 +63,10 @@ applyHintsReal settings hints_ ms = concat $
         order [] (hintModule hints settings nm m) `merge`
         concat [order (maybeToList $ declName d) $ decHints d | d <- hsmodDecls $ unLoc $ ghcModule m]
     | (nm,m) <- mns
-    , let classifiers = cls ++ mapMaybe readPragma (universeBi (ghcModule m)) ++ concatMap readComment (ghcComments m)
+    , let anns = if hasDecBracket m
+                   then universeBi (ghcModule m)
+                   else [a | L _ (AnnD _ a) <- hsmodDecls (unLoc (ghcModule m))]
+    , let classifiers = cls ++ mapMaybe readPragma anns ++ (if hasInterestingComments m then concatMap readComment (ghcComments m) else [])
     , seq (length classifiers) True -- to force any errors from readPragma or readComment
     , let decHints = hintDecl hints settings nm m -- partially apply
     , let order n = map (\i -> i{ideaModule = f $ modName (ghcModule m) : ideaModule i, ideaDecl = f $ n ++ ideaDecl i}) . sortOn (SrcSpanD . ideaSpan)
@@ -74,7 +83,7 @@ applyHintsReal settings hints_ ms = concat $
 removeRequiresExtensionNotes :: ModuleEx -> Idea -> Idea
 removeRequiresExtensionNotes m = \x -> x{ideaNote = filter keep $ ideaNote x}
     where
-        exts = Set.fromList $ concatMap snd $ languagePragmas $ pragmas (comments (hsmodAnn (hsmodExt . unLoc . ghcModule $ m)))
+        exts = modLangExtSet m
         keep (RequiresExtension x) = not $ x `Set.member` exts
         keep _ = True
 
@@ -84,9 +93,9 @@ executeHints s = applyHintsReal s (allHints s)
 
 
 -- | Return either an idea (a parse error) or the module. In IO because might call the C pre processor.
-parseModuleApply :: ParseFlags -> [Setting] -> FilePath -> Maybe String -> IO (Either Idea ModuleEx)
-parseModuleApply flags s file src = do
-    res <- parseModuleEx (parseFlagsAddFixities [x | Infix x <- s] flags) file src
+parseModuleApplyPrepared :: PreparedParseFlags -> [Setting] -> FilePath -> Maybe String -> IO (Either Idea ModuleEx)
+parseModuleApplyPrepared pflags s file src = do
+    res <- parseModuleExPrepared pflags file src
     case res of
       Right r -> pure $ Right r
       Left (ParseError sl msg ctxt) ->
@@ -109,9 +118,8 @@ parseModuleApply flags s file src = do
 
 -- | Find which hints a list of settings implies.
 allHints :: [Setting] -> Hint
-allHints xs = mconcat $ hintRules [x | SettingMatchExp x <- xs] : map f builtin
+allHints xs = mconcat $ hintRules [x | SettingMatchExp x <- xs] : allBuiltinHints builtin
     where builtin = nubOrd $ concat [if x == "All" then map fst builtinHints else [x] | Builtin x <- xs]
-          f x = fromMaybe (error $ "Unknown builtin hints: HLint.Builtin." ++ x) $ lookup x builtinHints
 
 
 -- | Given some settings, make sure the severity field of the Idea is correct.

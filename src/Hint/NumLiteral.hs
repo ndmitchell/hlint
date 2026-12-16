@@ -19,51 +19,60 @@
 
 -}
 
-module Hint.NumLiteral (numLiteralHint) where
+{-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE ImportQualifiedPost #-}
+module Hint.NumLiteral (numLiteralHint, numLiteralEnabled, suggestUnderscore) where
 
+import Data.ByteString qualified as BS
+import GHC.All (ModuleEx)
 import GHC.Hs
 import GHC.Data.FastString
 import GHC.LanguageExtensions.Type (Extension (..))
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText
-import GHC.Util.ApiAnnotation (extensions)
 import Data.Char (isDigit, isOctDigit, isHexDigit)
 import Data.List (intercalate)
-import Data.Set (union)
-import Data.Generics.Uniplate.DataOnly (universeBi)
+import GHC.Util.Traverse (foldlDeclExprs)
 import Refact.Types
 
-import Hint.Type (DeclHint, toSSA, modComments, firstDeclComments)
+import Hint.Type (DeclHint, toSSA, modParsedExts)
 import Idea (Idea, suggest)
+
+numLiteralEnabled :: ModuleEx -> Bool
+numLiteralEnabled modu = NumericUnderscores `elem` modParsedExts modu
 
 numLiteralHint :: DeclHint
 numLiteralHint _ modu =
-  -- Comments appearing without an empty line before the first
-  -- declaration in a module are now associated with the declaration
-  -- not the module so to be safe, look also at `firstDeclComments
-  -- modu` (https://gitlab.haskell.org/ghc/ghc/-/merge_requests/9517).
-  let exts = union (extensions (modComments modu)) (extensions (firstDeclComments modu)) in
-  if NumericUnderscores `elem` exts then
-     concatMap suggestUnderscore . universeBi
+  if numLiteralEnabled modu then
+     \d -> case foldlDeclExprs suggestUnderscore [] d of
+             [] -> []
+             [a] -> [a]
+             xs -> reverse xs
   else
      const []
 
-suggestUnderscore :: LHsExpr GhcPs -> [Idea]
-suggestUnderscore x@(L _ (HsOverLit _ ol@(OverLit _ (HsIntegral intLit@(IL (SourceText srcTxt) _ _))))) =
-  [ suggest "Use underscore" (reLoc x) (reLoc y) [r] | '_' `notElem` unpackFS srcTxt, unpackFS srcTxt /= underscoredSrcTxt ]
-  where
-    underscoredSrcTxt = addUnderscore (unpackFS srcTxt)
-    y :: LocatedAn NoEpAnns (HsExpr GhcPs)
-    y = noLocA $ HsOverLit noExtField $ ol{ol_val = HsIntegral intLit{il_text = SourceText (fsLit underscoredSrcTxt)}}
-    r = Replace Expr (toSSA x) [("a", toSSA y)] "a"
-suggestUnderscore x@(L _ (HsOverLit _ ol@(OverLit _ (HsFractional fracLit@(FL (SourceText srcTxt) _ _ _ _))))) =
-  [ suggest "Use underscore" (reLoc x) (reLoc y) [r] | '_' `notElem` unpackFS srcTxt, unpackFS srcTxt /= underscoredSrcTxt ]
-  where
-    underscoredSrcTxt = addUnderscore (unpackFS srcTxt)
-    y :: LocatedAn NoEpAnns (HsExpr GhcPs)
-    y = noLocA $ HsOverLit noExtField $ ol{ol_val = HsFractional fracLit{fl_text = SourceText (fsLit underscoredSrcTxt)}}
-    r = Replace Expr (toSSA x) [("a", toSSA y)] "a"
-suggestUnderscore _ = mempty
+suggestUnderscore :: [Idea] -> LHsExpr GhcPs -> [Idea]
+suggestUnderscore !acc x@(L _ (HsOverLit _ ol@(OverLit _ (HsIntegral intLit@(IL (SourceText srcTxt) _ _)))))
+  | BS.length (bytesFS srcTxt) >= 5
+  , let s = unpackFS srcTxt
+  , '_' `notElem` s
+  , let underscoredSrcTxt = addUnderscore s
+  , s /= underscoredSrcTxt
+  = let y :: LocatedAn NoEpAnns (HsExpr GhcPs)
+        y = noLocA $ HsOverLit noExtField $ ol{ol_val = HsIntegral intLit{il_text = SourceText (fsLit underscoredSrcTxt)}}
+        r = Replace Expr (toSSA x) [("a", toSSA y)] "a"
+     in suggest "Use underscore" (reLoc x) (reLoc y) [r] : acc
+suggestUnderscore !acc x@(L _ (HsOverLit _ ol@(OverLit _ (HsFractional fracLit@(FL (SourceText srcTxt) _ _ _ _)))))
+  | BS.length (bytesFS srcTxt) >= 5
+  , let s = unpackFS srcTxt
+  , '_' `notElem` s
+  , let underscoredSrcTxt = addUnderscore s
+  , s /= underscoredSrcTxt
+  = let y :: LocatedAn NoEpAnns (HsExpr GhcPs)
+        y = noLocA $ HsOverLit noExtField $ ol{ol_val = HsFractional fracLit{fl_text = SourceText (fsLit underscoredSrcTxt)}}
+        r = Replace Expr (toSSA x) [("a", toSSA y)] "a"
+     in suggest "Use underscore" (reLoc x) (reLoc y) [r] : acc
+suggestUnderscore !acc _ = acc
 
 addUnderscore :: String -> String
 addUnderscore intStr = numLitToStr underscoredNumLit

@@ -18,7 +18,7 @@
   - default: false
   - name: [ImportQualifiedPost]
   - name: [DeriveDataTypeable, DeriveFunctor, GeneralizedNewtypeDeriving, NoMonomorphismRestriction, OverloadedStrings]
-  - name: [MultiWayIf, PatternGuards, RecordWildCards, ViewPatterns, PatternSynonyms, TupleSections, LambdaCase]
+  - name: [BangPatterns, MultiWayIf, PatternGuards, RecordWildCards, ViewPatterns, PatternSynonyms, TupleSections, LambdaCase]
   - name: [Rank2Types, ScopedTypeVariables]
   - name: [ExistentialQuantification, MultiParamTypeClasses, NamedFieldPuns]
   - name: [FlexibleContexts, FlexibleInstances]
@@ -27,7 +27,8 @@
   - name: [TemplateHaskell]
   - name: [DerivingVia, DeriveGeneric, DataKinds]
   - {name: CPP, within: HsColour} # so it can be disabled to avoid GPL code
-  - {name: CPP, within: CmdLine} # Don't think this one is really necessary
+  - {name: CPP, within: CmdLine}
+  - {name: UnboxedTuples, within: Hint.Match.Index} # Don't think this one is really necessary
 
 - flags:
   - default: false
@@ -41,7 +42,7 @@
 
 - functions:
   - {name: unsafeInterleaveIO, within: Parallel}
-  - {name: unsafePerformIO, within: [Util.exitMessageImpure, Test.Util.ref, Timing]}
+  - {name: unsafePerformIO, within: [Util.exitMessageImpure, Test.Util.ref, Timing, GHC.Util.DynFlags]}
   - {name: unsafeCoerce, within: [Util.gzip, GHC.Util.Refact.Utils]}
   - {name: Data.List.nub, within: []}
   - {name: Data.List.nubBy, within: []}

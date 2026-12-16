@@ -21,6 +21,7 @@ import GHC.Types.SrcLoc
 import Language.Haskell.GhclibParserEx.GHC.Driver.Session
 
 import Control.Applicative
+import Data.Char (toLower)
 import Data.List.Extra
 import Data.Maybe
 import Data.Set qualified as Set
@@ -78,12 +79,12 @@ pragmas x =
 extensions :: EpAnnComments -> Set Extension
 extensions = Set.fromList . concatMap (mapMaybe readExtension . snd) . languagePragmas . pragmas
 
--- Utility for a case insensitive prefix strip.
+-- Utility for a case insensitive prefix strip (expects ASCII prefix).
 stripPrefixCI :: String -> String -> Maybe String
-stripPrefixCI pref str =
-  let pref' = lower pref
-      (str_pref, rest) = splitAt (length pref') str
-  in if lower str_pref == pref' then Just rest else Nothing
+stripPrefixCI [] rest = Just rest
+stripPrefixCI (p : ps) (c : cs)
+    | p == c || toLower p == toLower c = stripPrefixCI ps cs
+stripPrefixCI _ _ = Nothing
 
 -- Flags. The first element of the pair is the comment that
 -- sets the flags enumerated in the second element of the pair.

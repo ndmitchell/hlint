@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
@@ -67,10 +68,11 @@ issue978 = do \
 -}
 
 
-module Hint.Monad(monadHint) where
+module Hint.Monad(monadHint, monadExp) where
 
 import Hint.Type
 
+import GHC.Data.FastString (FastString, fsLit)
 import GHC.Hs hiding (Warning)
 import GHC.Types.Fixity
 import GHC.Types.SrcLoc
@@ -85,7 +87,7 @@ import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 import GHC.Util
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Traverse (declTopExprs, foldlExprChildren)
 import Data.Tuple.Extra
 import Data.Maybe
 import Data.List.Extra
@@ -99,16 +101,31 @@ unitFuncs :: [String]
 unitFuncs = ["when","unless","void"]
 
 monadHint :: DeclHint
-monadHint _ _ d = concatMap (f Nothing Nothing) $ childrenBi d
+monadHint _ _ d = revFast $ foldl' (f Nothing Nothing) [] (declTopExprs d)
     where
+        revFast [] = []
+        revFast [a] = [a]
+        revFast xs = reverse xs
+
         decl = declName d
-        f parentDo parentExpr x =
-            monadExp decl parentDo parentExpr x ++
-            concat [f (if isHsDo x then Just x else parentDo) (Just (i, x)) c | (i, c) <- zipFrom 0 $ children x]
+        f parentDo parentExpr !acc x =
+            let !acc1 = foldl' (flip (:)) acc (monadExp decl parentDo parentExpr x)
+                nextDo = if isHsDo x then Just x else parentDo
+             in snd $ foldlExprChildren (\(!i, !a) c -> (i + 1, f nextDo (Just (i, x)) a c)) (0 :: Int, acc1) x
 
         isHsDo (L _ HsDo{}) = True
         isHsDo _ = False
 
+
+thenFS, bindFS, voidFS :: FastString
+thenFS = fsLit ">>"
+bindFS = fsLit ">>="
+voidFS = fsLit "void"
+
+isUnqualFS :: FastString -> LHsExpr GhcPs -> Bool
+isUnqualFS fs (L _ (HsVar _ (L _ (Unqual occ)))) = occNameFS occ == fs
+isUnqualFS _ _ = False
+{-# INLINE isUnqualFS #-}
 
 -- | Call with the name of the declaration,
 --   the nearest enclosing `do` expression
@@ -117,11 +134,17 @@ monadHint _ _ d = concatMap (f Nothing Nothing) $ childrenBi d
 monadExp :: Maybe String -> Maybe (LHsExpr GhcPs) -> Maybe (Int, LHsExpr GhcPs) -> LHsExpr GhcPs -> [Idea]
 monadExp decl parentDo parentExpr x =
   case x of
-    (view -> App2 op x1 x2) | isTag ">>" op -> f x1
-    (view -> App2 op x1 (view -> LamConst1 _)) | isTag ">>=" op -> f x1
-    (L l (HsApp _ op x)) | isTag "void" op -> seenVoid (L l . HsApp noExtField op) x
-    (L l (OpApp _ op dol x)) | isTag "void" op, isDol dol -> seenVoid (L l . OpApp noExtField op dol) x
-    (L loc (HsDo _ ctx (L loc2 [L loc3 (BodyStmt _ y _ _ )]))) ->
+    L _ (OpApp _ x1 op x2)
+      | isUnqualFS thenFS op -> f x1
+      | isUnqualFS bindFS op, LamConst1 _ <- view x2 -> f x1
+      | isUnqualFS voidFS x1, isDol op -> seenVoid (L (getLoc x) . OpApp noExtField x1 op) x2
+      | otherwise -> []
+    L l (HsApp _ op y)
+      | isUnqualFS voidFS op -> seenVoid (L l . HsApp noExtField op) y
+      | L _ (HsApp _ op2 x1) <- op, isUnqualFS thenFS op2 -> f x1
+      | L _ (HsApp _ op2 x1) <- op, isUnqualFS bindFS op2, LamConst1 _ <- view y -> f x1
+      | otherwise -> []
+    (L loc (HsDo _ ctx (L _ [L _ (BodyStmt _ y _ _ )]))) ->
       let doOrMDo = case ctx of MDoExpr _ -> "mdo"; _ -> "do"
        in [ ideaRemove Ignore ("Redundant " ++ doOrMDo) (doSpan doOrMDo (locA loc)) doOrMDo [Replace Expr (toSSA x) [("y", toSSA y)] "y"]
           | not $ doAsBrackets parentExpr y
@@ -130,8 +153,8 @@ monadExp decl parentDo parentExpr x =
     (L loc (HsDo _ (DoExpr mm) (L _ xs))) ->
       monadSteps (L loc . HsDo noAnn (DoExpr mm) . noLocA) xs ++
       [suggest "Use let" (reLoc from) (reLoc to) [r] | (from, to, r) <- monadLet xs] ++
-      concat [f x | (L _ (BodyStmt _ x _ _)) <- dropEnd1 xs] ++
-      concat [f x | (L _ (BindStmt _ (L _ WildPat{}) x)) <- dropEnd1 xs]
+      concat [f y | (L _ (BodyStmt _ y _ _)) <- dropEnd1 xs] ++
+      concat [f y | (L _ (BindStmt _ (L _ WildPat{}) y)) <- dropEnd1 xs]
     _ -> []
   where
     f = monadNoResult (fromMaybe "" decl) id

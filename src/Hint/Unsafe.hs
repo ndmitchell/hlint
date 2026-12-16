@@ -21,7 +21,7 @@ module Hint.Unsafe(unsafeHint) where
 import Hint.Type(DeclHint,ModuleEx(..),Severity(..),rawIdea,toSSA)
 import Data.List.Extra
 import Refact.Types hiding(Match)
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Traverse (declTopExprs)
 
 import GHC.Hs
 import GHC.Types.Name.Occurrence
@@ -46,7 +46,7 @@ import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 -- @
 -- is. We advise that such constants should have a @NOINLINE@ pragma.
 unsafeHint :: DeclHint
-unsafeHint _ (ModuleEx (L _ m)) = \ld@(L loc d) ->
+unsafeHint _ ModuleEx{ghcModule = L _ m} = \ld@(L loc d) ->
   [rawIdea Hint.Type.Warning "Missing NOINLINE pragma" (locA loc)
          (unsafePrettyPrint d)
          (Just $ trimStart (unsafePrettyPrint $ gen x) ++ "\n" ++ unsafePrettyPrint d)
@@ -73,8 +73,12 @@ unsafeHint _ (ModuleEx (L _ m)) = \ld@(L loc d) ->
         ) <- hsmodDecls m]
 
 isUnsafeDecl :: HsDecl GhcPs -> Bool
-isUnsafeDecl (ValD _ FunBind {fun_matches=MG {mg_ext=FromSource,mg_alts=L _ alts}}) =
-  any isUnsafeApp (childrenBi alts) || any isUnsafeDecl (childrenBi alts)
+isUnsafeDecl d@(ValD _ FunBind {fun_matches=MG {mg_ext=FromSource,mg_alts=L _ alts}}) =
+  any (isUnsafeApp . unLoc) (declTopExprs (noLocA d)) || any matchHasUnsafeBind alts
+  where
+    matchHasUnsafeBind (L _ (Match _ _ _ (GRHSs _ _ (HsValBinds _ (ValBinds _ binds _))))) =
+      any (\(L _ b) -> isUnsafeDecl (ValD noExtField b)) binds
+    matchHasUnsafeBind _ = False
 isUnsafeDecl _ = False
 
 -- Am I equivalent to @unsafePerformIO x@?
