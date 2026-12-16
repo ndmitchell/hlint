@@ -1,0 +1,54 @@
+---------------------------------------------------------------------
+RUN tests/encoding-latin1.hs tests/encoding-utf8.hs
+FILE-BYTES tests/encoding-latin1.hs
+module Latin1 where
+-- caf\xE9
+main = print $ head [1]
+FILE tests/encoding-utf8.hs
+main = print $ id 1
+EXIT 1
+OUTPUT
+tests/encoding-latin1.hs:2:7: Error: Parse error: invalid UTF-8: cannot decode byte 0xe9
+Found:
+    module Latin1 where
+  > -- caf*
+    main = print $ head [1]
+
+tests/encoding-utf8.hs:1:16-19: Warning: Redundant id
+Found:
+  id 1
+Perhaps:
+  1
+
+1 error
+1 hint
+
+---------------------------------------------------------------------
+RUN -
+STDIN tests/encoding-stdin.hs
+FILE-BYTES tests/encoding-stdin.hs
+-- caf\xE9
+main = print $ id 1
+EXIT 1
+OUTPUT
+-:1:7: Error: Parse error: invalid UTF-8: cannot decode byte 0xe9
+Found:
+  > -- caf*
+    main = print $ id 1
+
+1 error
+
+---------------------------------------------------------------------
+RUN -
+STDIN tests/encoding-stdin-ok.hs
+FILE tests/encoding-stdin-ok.hs
+main = print $ id 1
+EXIT 1
+OUTPUT
+-:1:16-19: Warning: Redundant id
+Found:
+  id 1
+Perhaps:
+  1
+
+1 hint
