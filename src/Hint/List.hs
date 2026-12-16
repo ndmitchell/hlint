@@ -45,11 +45,12 @@ module Hint.List(listHint) where
 import Control.Applicative
 import Data.Generics.Uniplate.DataOnly
 import Data.List.NonEmpty qualified as NE
+import Data.HashSet qualified as Set
 import Data.List.Extra
 import Data.Maybe
 import Prelude
 
-import Hint.Type(DeclHint,Idea,suggest,ignore,substVars,toRefactSrcSpan,toSSA,modComments,firstDeclComments)
+import Hint.Type(DeclHint,Idea,suggest,ignore,substVars,toRefactSrcSpan,toSSA,modLangExtSet)
 
 import Refact.Types hiding (SrcSpan)
 import Refact.Types qualified as R
@@ -71,14 +72,7 @@ import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 
 
 listHint :: DeclHint
-listHint _ modu = listDecl overloadedListsOn
-  where
-    -- Comments appearing without a line-break before the first
-    -- declaration in a module are now associated with the declaration
-    -- not the module so to be safe, look also at `firstDeclComments
-    -- modu` (https://gitlab.haskell.org/ghc/ghc/-/merge_requests/9517).
-    exts = concatMap snd (languagePragmas (pragmas (modComments modu) ++ pragmas (firstDeclComments modu)))
-    overloadedListsOn = "OverloadedLists" `elem` exts
+listHint _ modu = listDecl ("OverloadedLists" `Set.member` modLangExtSet modu)
 
 listDecl :: Bool -> LHsDecl GhcPs -> [Idea]
 listDecl overloadedListsOn x =

@@ -24,7 +24,8 @@ import Data.Char
 import Data.List
 import Data.List.NonEmpty qualified as NE
 import Data.List.Extra
-import Data.Maybe (fromMaybe)
+import Data.HashSet qualified as Set
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Word (Word8, Word64)
@@ -120,11 +121,38 @@ data ModuleEx = ModuleEx {
     -- | Conservative flag indicating whether the module's source may contain
     --   a Template Haskell declaration quote (@[d| ... |]@). When 'False',
     --   no nested 'HsDecl' or 'AnnDecl' can exist inside expressions.
-    hasDecBracket :: !Bool
+    hasDecBracket :: !Bool,
+    -- | Cached header + first-decl @LANGUAGE@ pragmas, computed lazily once.
+    modLangPragmas :: [(LEpaComment, [String])],
+    -- | Cached header + first-decl @OPTIONS_GHC@ / @OPTIONS@ pragmas.
+    modOptFlags :: [(LEpaComment, [String])],
+    -- | Cached flat list of extension names from 'modLangPragmas'.
+    modLangExts :: [String],
+    -- | Cached set of extension names from 'modLangPragmas'.
+    modLangExtSet :: Set.HashSet String,
+    -- | Cached parsed 'Extension' values from 'modLangPragmas'.
+    modParsedExts :: [Extension]
 }
 
 mkModuleEx :: Bool -> Bool -> Located (HsModule GhcPs) -> ModuleEx
-mkModuleEx interesting decBr ast = ModuleEx ast (universeBi ast) interesting decBr
+mkModuleEx interesting decBr ast = ModuleEx
+    { ghcModule = ast
+    , ghcComments = universeBi ast
+    , hasInterestingComments = interesting
+    , hasDecBracket = decBr
+    , modLangPragmas = lp
+    , modOptFlags = flags allPs
+    , modLangExts = flatExts
+    , modLangExtSet = Set.fromList flatExts
+    , modParsedExts = mapMaybe readExtension flatExts
+    }
+  where
+    allPs = pragmas (comments (hsmodAnn (hsmodExt (unLoc ast)))) ++ pragmas firstDeclAnns
+    firstDeclAnns = case hsmodDecls (unLoc ast) of
+        [] -> EpaCommentsBalanced [] []
+        L ann _ : _ -> comments ann
+    lp = languagePragmas allPs
+    flatExts = concatMap snd lp
 
 -- | Extract just the list of a modules' leading comments (pragmas).
 modComments :: ModuleEx -> EpAnnComments
