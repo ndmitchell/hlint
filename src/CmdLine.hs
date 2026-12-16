@@ -334,6 +334,8 @@ getExtensions args = (lang, foldl f (startExts, []) exts)
         f :: ([Extension], [Extension]) -> String -> ([Extension], [Extension])
         f (a, e) ('N':'o':x) | Just x <- GhclibParserEx.readExtension x, let xs = expandDisable x = (deletes xs a, xs ++ deletes xs e)
         f (a, e) x | Just x <- GhclibParserEx.readExtension x = (x : delete x a, delete x e)
+        -- GHC takes the Safe Haskell modes as -X flags, but they do not change parsing (#1200).
+        f (a, e) x | x `elem` ["Safe", "Trustworthy", "Unsafe"] = (a, e)
         f (a, e) x = error $ "Unknown extension: '" ++ x ++ "'"
 
         deletes :: [Extension] -> [Extension] -> [Extension]
