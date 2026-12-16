@@ -109,9 +109,8 @@ parseModuleApply flags s file src = do
 
 -- | Find which hints a list of settings implies.
 allHints :: [Setting] -> Hint
-allHints xs = mconcat $ hintRules [x | SettingMatchExp x <- xs] : map f builtin
+allHints xs = mconcat $ hintRules [x | SettingMatchExp x <- xs] : allBuiltinHints builtin
     where builtin = nubOrd $ concat [if x == "All" then map fst builtinHints else [x] | Builtin x <- xs]
-          f x = fromMaybe (error $ "Unknown builtin hints: HLint.Builtin." ++ x) $ lookup x builtinHints
 
 
 -- | Given some settings, make sure the severity field of the Idea is correct.
