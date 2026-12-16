@@ -1,6 +1,6 @@
 {-# LANGUAGE PatternGuards, ViewPatterns, FlexibleContexts, ScopedTypeVariables, TupleSections #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving, DeriveFunctor #-}
-{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DataKinds, GADTs, ExistentialQuantification, ImportQualifiedPost #-}
 
 module GHC.Util.Unify(
     Subst(..), fromSubst,
@@ -10,15 +10,24 @@ module GHC.Util.Unify(
 
 import Control.Applicative
 import Control.Monad
+import Data.ByteString qualified as BS
+import Data.ByteString.Unsafe qualified as BSU
 import Data.Generics.Uniplate.DataOnly
 import Data.Char
 import Data.Data
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
 import Data.List.Extra
-import Util
+import Data.Word (Word64)
+import GHC.Fingerprint (Fingerprint(..))
+import Type.Reflection qualified as R
+import Type.Reflection.Unsafe qualified as RU
+import Unsafe.Coerce
 
 import GHC.Hs
 import GHC.Types.SrcLoc
 import GHC.Utils.Outputable hiding ((<>))
+import GHC.Types.Name.Occurrence (occNameFS)
 import GHC.Types.Name.Reader
 
 import Language.Haskell.GhclibParserEx.GHC.Hs.Pat
@@ -34,6 +43,22 @@ isUnifyVar :: String -> Bool
 isUnifyVar [x] = x == '?' || isAlpha x
 isUnifyVar [] = False
 isUnifyVar xs = all (== '?') xs
+
+isUnifyVarFS :: FastString -> Bool
+isUnifyVarFS fs =
+  let bs = bytesFS fs
+      n = BS.length bs
+   in if n == 1
+        then
+          let b = BSU.unsafeIndex bs 0
+           in b == 63 || (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 0x80 && isUnifyVar (unpackFS fs))
+        else n > 1 && BS.all (== 63) bs
+{-# INLINE isUnifyVarFS #-}
+
+isUnifyRdr :: LocatedN RdrName -> Bool
+isUnifyRdr (L _ (Unqual occ)) = isUnifyVarFS (occNameFS occ)
+isUnifyRdr _ = False
+{-# INLINE isUnifyRdr #-}
 
 ---------------------------------------------------------------------
 -- SUBSTITUTION DATA TYPE
@@ -107,52 +132,88 @@ type NameMatch = LocatedN RdrName -> LocatedN RdrName -> Bool
 
 -- | Unification, obeys the property that if @unify a b = s@, then
 -- @substitute s a = b@.
-unify' :: Data a => NameMatch -> Bool -> a -> a -> Maybe (Subst (LHsExpr GhcPs))
+--
+-- The type of the values is compared with each special type by its
+-- fingerprint. A cast of the pair @(x, y)@ would build the 'TypeRep' of the
+-- pair type, and hash it, for every field of every candidate.
+unify' :: forall a . Data a => NameMatch -> Bool -> a -> a -> Maybe (Subst (LHsExpr GhcPs))
 unify' nm root x y
-    | Just (x, y) <- cast (x, y) = unifyExp' nm root x y
-    | Just (x, y) <- cast (x, y) = unifyPat' nm x y
-    | Just (x, y) <- cast (x, y) = unifyType' nm x y
-    | Just (x, y) <- cast (x, y) = if (x :: FastString) == y then Just mempty else Nothing
-
-    -- We need some type magic to reduce this.
-    | Just (x :: EpAnn EpaLocation) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnContext) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnExplicitSum) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnFieldLabel) <- cast x = Just mempty
-    | Just (x :: EpAnn (AnnList [EpToken ","])) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnListItem) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnParen) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnPragma) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnProjection) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnsIf) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnSig) <- cast x = Just mempty
-    | Just (x :: EpAnn AnnsModule) <- cast x = Just mempty
-    | Just (x :: EpAnn EpAnnHsCase) <- cast x = Just mempty
-    | Just (x :: EpAnn EpAnnImportDecl) <- cast x = Just mempty
-    | Just (x :: EpAnn EpAnnSumPat) <- cast x = Just mempty
-    | Just (x :: EpAnn EpAnnUnboundVar) <- cast x = Just mempty
-    | Just (x :: EpAnn GrhsAnn) <- cast x = Just mempty
-    | Just (x :: EpAnn HsRuleAnn) <- cast x = Just mempty
-    | Just (x :: EpAnn NameAnn) <- cast x = Just mempty
-    | Just (x :: EpAnn NoEpAnns) <- cast x = Just mempty
-    | Just (x :: EpToken "let") <- cast x = Just mempty
-    | Just (x :: EpToken "in") <- cast x = Just mempty
-    | Just (x :: EpToken "@") <- cast x = Just mempty
-    | Just (x :: EpToken "(") <- cast x = Just mempty
-    | Just (x :: EpToken ")") <- cast x = Just mempty
-    | Just (x :: EpToken "type") <- cast x = Just mempty
-    | Just (x :: EpToken "%") <- cast x = Just mempty
-    | Just (x :: EpToken "%1") <- cast x = Just mempty
-    | Just (x :: EpToken "⊸") <- cast x = Just mempty
-    | Just (x :: EpUniToken "->" "→") <- cast x = Just mempty
-    | Just (x :: TokenLocation) <- cast y = Just mempty
-    | Just (y :: SrcSpan) <- cast y = Just mempty
-
+    | Just R.HRefl <- R.eqTypeRep rep (R.typeRep :: R.TypeRep (LHsExpr GhcPs)) = unifyExp' nm root x y
+    | Just R.HRefl <- R.eqTypeRep rep (R.typeRep :: R.TypeRep (LPat GhcPs)) = unifyPat' nm x y
+    | Just R.HRefl <- R.eqTypeRep rep (R.typeRep :: R.TypeRep (LHsType GhcPs)) = unifyType' nm x y
+    | Just R.HRefl <- R.eqTypeRep rep (R.typeRep :: R.TypeRep FastString) = if x == y then Just mempty else Nothing
+    | isLayoutType rep = Just mempty
     | otherwise = unifyDef' nm x y
+    where
+        rep = R.typeRep :: R.TypeRep a
 
+isLayoutType :: R.TypeRep a -> Bool
+isLayoutType rep =
+    let Fingerprint hi lo = RU.typeRepFingerprint rep
+     in IntMap.lookup (fromIntegral lo) layoutFingerprints == Just hi
+{-# INLINE isLayoutType #-}
+
+-- | Annotations, tokens and locations, which never affect whether two pieces
+-- of syntax unify, keyed by TypeRep fingerprint for O(1) lookup.
+layoutFingerprints :: IntMap Word64
+layoutFingerprints = IntMap.fromList
+    [ let Fingerprint hi lo = RU.typeRepFingerprint r in (fromIntegral lo, hi)
+    | R.SomeTypeRep r <-
+        [ R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpaLocation))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnContext))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnExplicitSum))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnFieldLabel))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn (AnnList [EpToken ","])))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnListItem))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnParen))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnPragma))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnProjection))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnsIf))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnSig))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn AnnsModule))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpAnnHsCase))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpAnnImportDecl))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpAnnSumPat))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn EpAnnUnboundVar))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn GrhsAnn))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn HsRuleAnn))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn NameAnn))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpAnn NoEpAnns))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "let"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "in"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "@"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "("))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken ")"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "type"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "%"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "%1"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpToken "⊸"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep (EpUniToken "->" "→"))
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep TokenLocation)
+        , R.SomeTypeRep (R.typeRep :: R.TypeRep SrcSpan)
+        ]
+    ]
+
+-- | Unify two values with the same constructor, field by field, stopping at
+-- the first field that does not unify.
 unifyDef' :: Data a => NameMatch -> a -> a -> Maybe (Subst (LHsExpr GhcPs))
-unifyDef' nm x y =
-  fmap mconcat . sequence =<< gzip (unify' nm False) x y
+unifyDef' nm x y
+    | toConstr x /= toConstr y = Nothing
+    | otherwise = fmap snd $ unFields $ gfoldl step (const $ Fields $ Just (gmapQ Field y, mempty)) x
+    where
+        step :: Data d => Fields (d -> b) -> d -> Fields b
+        step (Fields acc) field = Fields $ do
+            (Field other : rest, subst) <- acc
+            -- unsafeCoerce is safe because the same constructor has fields of
+            -- the same types in the same order.
+            s <- unify' nm False field (unsafeCoerce other)
+            pure (rest, subst <> s)
+
+-- | A field of the code, of any type.
+data Field = forall d . Data d => Field d
+
+-- | The code's fields still to unify, and the substitution so far.
+newtype Fields a = Fields {unFields :: Maybe ([Field], Subst (LHsExpr GhcPs))}
 
 unifyComposed' :: NameMatch
                -> LHsExpr GhcPs
@@ -179,10 +240,10 @@ unifyComposed' nm x1 y11 dot y12 =
 --   result = (Subst [(n, 2), (x, xs)], Just (foo . bar . baz))
 unifyExp :: NameMatch -> Bool -> LHsExpr GhcPs -> LHsExpr GhcPs -> Maybe (Subst (LHsExpr GhcPs), Maybe (LHsExpr GhcPs))
 -- Match wildcard operators.
-unifyExp nm root (L _ (OpApp _ lhs1 (L _ (HsVar _ (rdrNameStr -> v))) rhs1))
-                 (L _ (OpApp _ lhs2 (L _ (HsVar _ (rdrNameStr -> op2))) rhs2))
-    | isUnifyVar v =
-        (, Nothing) . (Subst [(v, strToVar op2)] <>) <$>
+unifyExp nm root (L _ (OpApp _ lhs1 (L _ (HsVar _ op1)) rhs1))
+                 (L _ (OpApp _ lhs2 (L _ (HsVar _ op2)) rhs2))
+    | isUnifyRdr op1 =
+        (, Nothing) . (Subst [(rdrNameStr op1, strToVar (rdrNameStr op2))] <>) <$>
         liftA2 (<>) (unifyExp' nm False lhs1 lhs2) (unifyExp' nm False rhs1 rhs2)
 
 -- Options: match directly, and expand through '.'
@@ -213,6 +274,11 @@ unifyExp nm root x (L _ (OpApp _ lhs2 op2@(L _ (HsVar _ op2')) rhs2))
         guard (nm op1' op2') >> (, Nothing) <$> liftA2 (<>) (unifyExp' nm False lhs1 lhs2) (unifyExp' nm False rhs1 rhs2)
     | isDol op2 = unifyExp nm root x $ noLocA (HsApp noExtField lhs2 rhs2)
     | isAmp op2 = unifyExp nm root x $ noLocA (HsApp noExtField rhs2 lhs2)
+    -- Fast rejection before allocating desugared HsApp nodes: desugaring produces
+    -- ((op2 lhs2) rhs2), which can only match a 2-arg app whose head unifies with op2
+    -- (or a single unify var / 1-arg app whose function is a unify var).
+    | L _ (HsApp _ (L _ (HsVar _ f1)) _) <- x, not (isUnifyRdr f1) = Nothing
+    | L _ (HsApp _ (L _ (HsApp _ (L _ (HsVar _ f1)) _)) _) <- x, not (isUnifyRdr f1), not (nm f1 op2') = Nothing
     | otherwise  = unifyExp nm root x $ noLocA (HsApp noExtField (noLocA (HsApp noExtField op2 (addPar lhs2))) (addPar rhs2))
         where
           -- add parens around when desugaring the expression, if necessary
@@ -221,14 +287,24 @@ unifyExp nm root x (L _ (OpApp _ lhs2 op2@(L _ (HsVar _ op2')) rhs2))
 
 unifyExp nm root x y = (, Nothing) <$> unifyExp' nm root x y
 
+ampFS :: FastString
+ampFS = fsLit "&"
+
 isAmp :: LHsExpr GhcPs -> Bool
-isAmp (L _ (HsVar _ x)) = rdrNameStr x == "&"
+isAmp (L _ (HsVar _ (L _ (Unqual occ)))) = occNameFS occ == ampFS
 isAmp _ = False
+{-# INLINE isAmp #-}
 
 -- | If we "throw away" the extra than we have no where to put it, and the substitution is wrong
 noExtra :: Maybe (Subst (LHsExpr GhcPs), Maybe (LHsExpr GhcPs)) -> Maybe (Subst (LHsExpr GhcPs))
 noExtra (Just (x, Nothing)) = Just x
 noExtra _ = Nothing
+
+unifyList :: (a -> a -> Maybe (Subst (LHsExpr GhcPs))) -> [a] -> [a] -> Maybe (Subst (LHsExpr GhcPs))
+unifyList _ [] [] = Just mempty
+unifyList f (a : as) (b : bs) = liftA2 (<>) (f a b) (unifyList f as bs)
+unifyList _ _ _ = Nothing
+{-# INLINE unifyList #-}
 
 -- App/InfixApp are analysed specially for performance reasons. If
 -- 'root = True', this is the outside of the expr. Do not expand out a
@@ -237,7 +313,7 @@ noExtra _ = Nothing
 unifyExp' :: NameMatch -> Bool -> LHsExpr GhcPs -> LHsExpr GhcPs -> Maybe (Subst (LHsExpr GhcPs))
 -- Don't substitute for type apps, since no one writes rules imagining
 -- they exist.
-unifyExp' nm root (L _ (HsVar _ (rdrNameStr -> v))) y | isUnifyVar v, not $ isTypeApp y = Just $ Subst [(v, y)]
+unifyExp' nm root (L _ (HsVar _ v)) y | isUnifyRdr v, not $ isTypeApp y = Just $ Subst [(rdrNameStr v, y)]
 unifyExp' nm root (L _ (HsVar _ x)) (L _ (HsVar _ y)) | nm x y = Just mempty
 
 -- Brackets are not added when expanding '$' in user code, so tolerate
@@ -249,25 +325,44 @@ unifyExp' nm root x y | not root, isJust x2 || isJust y2 = unifyExp' nm root (fr
         x2 = remParen x
         y2 = remParen y
 
-unifyExp' nm root x@(L _ (OpApp _ lhs1 (L _ (HsVar _ (rdrNameStr -> v))) rhs1))
-                  y@(L _ (OpApp _ lhs2 (L _ (HsVar _ op2)) rhs2)) =
+unifyExp' nm root x@(L _ (OpApp _ _ (L _ (HsVar _ _)) _))
+                  y@(L _ (OpApp _ _ (L _ (HsVar _ _)) _)) =
   noExtra $ unifyExp nm root x y
-unifyExp' nm root (L _ (SectionL _ exp1 (L _ (HsVar _ (rdrNameStr -> v)))))
-                  (L _ (SectionL _ exp2 (L _ (HsVar _ (rdrNameStr -> op2)))))
-    | isUnifyVar v = (Subst [(v, strToVar op2)] <>) <$> unifyExp' nm False exp1 exp2
-unifyExp' nm root (L _ (SectionR _ (L _ (HsVar _ (rdrNameStr -> v))) exp1))
-                  (L _ (SectionR _ (L _ (HsVar _ (rdrNameStr -> op2))) exp2))
-    | isUnifyVar v = (Subst [(v, strToVar op2)] <>) <$> unifyExp' nm False exp1 exp2
+unifyExp' nm root (L _ (SectionL _ exp1 op1)) (L _ (SectionL _ exp2 op2))
+    | L _ (HsVar _ v) <- op1, isUnifyRdr v, L _ (HsVar _ o2) <- op2 =
+        (Subst [(rdrNameStr v, strToVar (rdrNameStr o2))] <>) <$> unifyExp' nm False exp1 exp2
+    | otherwise = liftA2 (<>) (unifyExp' nm False exp1 exp2) (unifyExp' nm False op1 op2)
+unifyExp' nm root (L _ (SectionR _ op1 exp1)) (L _ (SectionR _ op2 exp2))
+    | L _ (HsVar _ v) <- op1, isUnifyRdr v, L _ (HsVar _ o2) <- op2 =
+        (Subst [(rdrNameStr v, strToVar (rdrNameStr o2))] <>) <$> unifyExp' nm False exp1 exp2
+    | otherwise = liftA2 (<>) (unifyExp' nm False op1 op2) (unifyExp' nm False exp1 exp2)
 
-unifyExp' nm root x@(L _ (HsApp _ x1 x2)) y@(L _ (HsApp _ y1 y2)) =
+unifyExp' nm root x@(L _ HsApp{}) y@(L _ HsApp{}) =
   noExtra $ unifyExp nm root x y
 
-unifyExp' nm root x y@(L _ (OpApp _ lhs2 op2@(L _ (HsVar _ op2')) rhs2)) =
+unifyExp' nm root x y@(L _ (OpApp _ _ (L _ (HsVar _ _)) _)) =
   noExtra $ unifyExp nm root x y
 
 unifyExp' nm root (L _ (HsUntypedBracket _ (VarBr _ b0 (occNameStr . unLoc -> v1))))
                   (L _ (HsUntypedBracket _ (VarBr _ b1 (occNameStr . unLoc -> v2))))
     | b0 == b1 && isUnifyVar v1 = Just (Subst [(v1, strToVar v2)])
+
+-- Fast direct structural cases (avoiding Data.Data gfoldl / gmapQ in unifyDef')
+unifyExp' nm _ (L _ (HsPar _ x1)) (L _ (HsPar _ y1)) = unifyExp' nm False x1 y1
+unifyExp' nm _ (L _ (NegApp _ x1 _)) (L _ (NegApp _ y1 _)) = unifyExp' nm False x1 y1
+unifyExp' nm _ (L _ (HsIf _ c1 t1 f1)) (L _ (HsIf _ c2 t2 f2)) = do
+    s1 <- unifyExp' nm False c1 c2
+    s2 <- unifyExp' nm False t1 t2
+    s3 <- unifyExp' nm False f1 f2
+    pure (s1 <> s2 <> s3)
+unifyExp' nm _ (L _ (ExplicitList _ xs)) (L _ (ExplicitList _ ys)) = unifyList (unifyExp' nm False) xs ys
+unifyExp' nm _ (L _ (ExplicitTuple _ xs b1)) (L _ (ExplicitTuple _ ys b2))
+    | b1 == b2 = unifyList unifyTupArg xs ys
+    | otherwise = Nothing
+    where
+        unifyTupArg (Present _ a) (Present _ b) = unifyExp' nm False a b
+        unifyTupArg (Missing _) (Missing _) = Just mempty
+        unifyTupArg _ _ = Nothing
 
 unifyExp' nm root x y | isOther x, isOther y = unifyDef' nm x y
     where
@@ -281,14 +376,23 @@ unifyExp' nm root x y | isOther x, isOther y = unifyDef' nm x y
 
 unifyExp' _ _ _ _ = Nothing
 
-
 unifyPat' :: NameMatch -> LPat GhcPs -> LPat GhcPs -> Maybe (Subst (LHsExpr GhcPs))
-unifyPat' nm (L _ (VarPat _ x)) (L _ (VarPat _ y)) =
+unifyPat' _ (L _ (VarPat _ x)) (L _ (VarPat _ y)) =
   Just $ Subst [(rdrNameStr x, strToVar(rdrNameStr y))]
-unifyPat' nm (L _ (VarPat _ x)) (L _ (WildPat _)) =
+unifyPat' _ (L _ (VarPat _ x)) (L _ (WildPat _)) =
   let s = rdrNameStr x in Just $ Subst [(s, strToVar("_" ++ s))]
-unifyPat' nm (L _ (ConPat _ x _)) (L _ (ConPat _ y _)) | rdrNameStr x /= rdrNameStr y =
-  Nothing
+unifyPat' _ (L _ WildPat{}) (L _ WildPat{}) = Just mempty
+unifyPat' nm (L _ (ParPat _ p1)) (L _ (ParPat _ p2)) = unifyPat' nm p1 p2
+unifyPat' nm (L _ (BangPat _ p1)) (L _ (BangPat _ p2)) = unifyPat' nm p1 p2
+unifyPat' nm (L _ (LazyPat _ p1)) (L _ (LazyPat _ p2)) = unifyPat' nm p1 p2
+unifyPat' nm (L _ (ListPat _ ps1)) (L _ (ListPat _ ps2)) = unifyList (unifyPat' nm) ps1 ps2
+unifyPat' nm (L _ (TuplePat _ ps1 b1)) (L _ (TuplePat _ ps2 b2))
+    | b1 == b2 = unifyList (unifyPat' nm) ps1 ps2
+    | otherwise = Nothing
+unifyPat' nm (L _ (ConPat _ x d1)) (L _ (ConPat _ y d2))
+    | rdrNameStr x /= rdrNameStr y = Nothing
+    | PrefixCon [] a1 <- d1, PrefixCon [] a2 <- d2 = unifyList (unifyPat' nm) a1 a2
+    | InfixCon l1 r1 <- d1, InfixCon l2 r2 <- d2 = liftA2 (<>) (unifyPat' nm l1 l2) (unifyPat' nm r1 r2)
 unifyPat' nm x y =
   unifyDef' nm x y
 

@@ -12,6 +12,7 @@ import Data.Foldable
 import Data.List
 import Data.Maybe
 import System.Directory
+import System.Directory.Extra (listFilesRecursive)
 import System.FilePath
 import Data.Functor
 import Prelude
@@ -26,6 +27,11 @@ import Test.InputOutput
 import Test.Util
 import System.IO.Extra
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
+import Data.Generics.Uniplate.DataOnly (universeBi)
+import GHC.All (defaultParseFlags, ghcModule, parseModuleEx)
+import GHC.Hs (GhcPs, LHsExpr)
+import GHC.Util.HsExpr (astEqExpr)
+import Language.Haskell.GhclibParserEx.GHC.Hs.ExtendInstances (astEq)
 
 
 test :: Cmd -> ([String] -> IO ()) -> FilePath -> [FilePath] -> IO Int
@@ -53,6 +59,9 @@ test CmdMain{..} main dataDir files = do
                                 ("src/Hint" </> name <.> "hs")
                                 (eitherToMaybe rpath)
         when useSrc $ wrap "Input/outputs" $ testInputOutput main
+        when useSrc $ wrap "astEqExpr" $ do
+            srcFiles <- liftIO $ filter ((== ".hs") . takeExtension) <$> listFilesRecursive "src"
+            testAstEq srcFiles
 
         wrap "Hint names" $ mapM_ (\x -> do progress; testNames $ snd x) testFiles
         wrap "Hint annotations" $ forM_ testFiles $ \(file,h) -> do progress; testAnnotations h file (eitherToMaybe rpath)
@@ -83,3 +92,21 @@ checkCommentedYaml file = do
     let src2 = [x | x <- src, Just x <- [stripPrefix "# " x], not $ all (\x -> isAlpha x || x == '$') $ take 1 x]
     e <- readFilesConfig [(file, Just $ unlines src2)]
     void $ evaluate $ length e
+
+-- | Check that 'astEqExpr' agrees with 'astEq' on pairs of expressions from real modules.
+testAstEq :: [FilePath] -> Test ()
+testAstEq files = forM_ files $ \file -> do
+    progress
+    parsed <- liftIO $ parseModuleEx defaultParseFlags file Nothing
+    case parsed of
+        Left _ -> pure ()
+        Right m ->
+            let exprs = take 120 (universeBi (ghcModule m) :: [LHsExpr GhcPs])
+                bad = [(a, b) | a <- exprs, b <- take 60 exprs, astEqExpr a b /= astEq a b]
+            in case bad of
+                [] -> passed
+                (a, b) : _ -> failed
+                    [ "astEqExpr differs from astEq in " ++ file
+                    , "  a: " ++ unsafePrettyPrint a
+                    , "  b: " ++ unsafePrettyPrint b
+                    ]

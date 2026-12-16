@@ -137,7 +137,7 @@ matchIdea sb declName HintRule{..} parent x = do
       nm a b = scopeMatch (sa, a) (sb, b)
 
   (u, extra) <- unifyExp nm True lhs x
-  u <- validSubst astEq u
+  u <- validSubst astEqExpr u
 
   -- Need to check free vars before unqualification, but after subst
   -- (with 'e') need to unqualify before substitution (with 'res').
@@ -180,7 +180,7 @@ checkSide x bind = maybe True bool x
       bool (L _ (OpApp _ x op y))
         | varToStr op == "&&" = bool x && bool y
         | varToStr op == "||" = bool x || bool y
-        | varToStr op == "==" = expr (fromParen1 x) `astEq` expr (fromParen1 y)
+        | varToStr op == "==" = expr (fromParen1 x) `astEqExpr` expr (fromParen1 y)
       bool (L _ (HsApp _ x y)) | varToStr x == "not" = not $ bool y
       bool (L _ (HsPar _ x)) = bool x
 
@@ -188,7 +188,7 @@ checkSide x bind = maybe True bool x
         | 'i' : 's' : typ <- varToStr cond = isType typ y
       bool (L _ (HsApp _ (L _ (HsApp _ cond (sub -> x))) (sub -> y)))
           | varToStr cond == "notIn" = and [extendInstances (stripLocs x) `notElem` map (extendInstances . stripLocs) (universe y) | x <- list x, y <- list y]
-          | varToStr cond == "notEq" = not (x `astEq` y)
+          | varToStr cond == "notEq" = not (x `astEqExpr` y)
       bool x | varToStr x == "noTypeCheck" = True
       bool x | varToStr x == "noQuickCheck" = True
       bool x = error $ "Hint.Match.checkSide, unknown side condition: " ++ unsafePrettyPrint x
