@@ -44,12 +44,15 @@ import Data.Map as Map
 </TEST>
 -}
 
+{-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE ImportQualifiedPost #-}
 module Hint.Stutter(stutterHint) where
 
-import Hint.Type(DeclHint,Note(..),Severity(..),rawIdea)
+import Data.List qualified as List
+import Hint.Type(DeclHint,Idea,Note(..),Severity(..),rawIdea)
 import GHC.Util(Scope,possModules,importedUnqualified)
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Traverse (declTopTypes, foldlTypeChildren)
 import Prelude
 
 import GHC.Hs
@@ -60,19 +63,23 @@ import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 
 stutterHint :: DeclHint
 stutterHint scope _ decl =
-    [ rawIdea Suggestion "Redundant module qualifier" (locA l)
-        (unsafePrettyPrint ty)
-        (Just $ unsafePrettyPrint unqualified)
-        -- Dropping the qualifier only compiles once the type is in scope
-        -- unqualified, which HLint cannot arrange, so offer no refactoring.
-        [Note $ importNote scope lname occ]
-        []
-    | L l ty@(HsTyVar x promoted lname@(L nameLoc name)) <- universeBi decl :: [LHsType GhcPs]
-    , stutters name
-    , let occ = rdrNameOcc name
-    , not $ qualifierDisambiguates scope lname occ
-    , let unqualified = HsTyVar x promoted (L nameLoc (mkRdrUnqual occ)) :: HsType GhcPs
-    ]
+  case List.foldl' go [] (declTopTypes decl) of
+    [] -> []
+    [a] -> [a]
+    xs -> reverse xs
+  where
+    go :: [Idea] -> LHsType GhcPs -> [Idea]
+    go !acc (L l ty@(HsTyVar x promoted lname@(L nameLoc name)))
+      | stutters name
+      , let occ = rdrNameOcc name
+      , not $ qualifierDisambiguates scope lname occ
+      , let unqualified = HsTyVar x promoted (L nameLoc (mkRdrUnqual occ)) :: HsType GhcPs
+      = rawIdea Suggestion "Redundant module qualifier" (locA l)
+          (unsafePrettyPrint ty)
+          (Just $ unsafePrettyPrint unqualified)
+          [Note $ importNote scope lname occ]
+          [] : acc
+    go !acc t = foldlTypeChildren go acc t
 
 -- | Is the qualifier telling two types apart? An import that already binds the
 -- name unqualified to some other module makes it load-bearing: dropping it

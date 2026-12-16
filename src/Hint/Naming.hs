@@ -62,6 +62,7 @@ import GHC.Types.Name.Occurrence
 import GHC.Types.SrcLoc
 
 import Language.Haskell.GhclibParserEx.GHC.Hs.Decls
+import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader (rdrNameStr)
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 import GHC.Util
 
@@ -115,7 +116,7 @@ getConstructorNames tycld = case tycld of
     _ -> []
   where
     conNames :: [LConDecl GhcPs] -> [String]
-    conNames =  concatMap (map unsafePrettyPrint . conNamesInDecl . unLoc)
+    conNames =  concatMap (map rdrNameStr . conNamesInDecl . unLoc)
 
     conNamesInDecl :: ConDecl GhcPs -> [LIdP GhcPs]
     conNamesInDecl ConDeclH98  {con_name  = name}  = [name]

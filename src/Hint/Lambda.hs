@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE LambdaCase, PatternGuards, TupleSections, ViewPatterns #-}
 
@@ -116,12 +117,12 @@ f = map (\s -> MkFoo s 0 s) ["a","b","c"]
 module Hint.Lambda(lambdaHint) where
 
 import Hint.Type (DeclHint, Idea, Note(RequiresExtension), suggest, warn, toSS, toSSA, suggestN, ideaNote, substVars, toRefactSrcSpan)
-import Util
 import Data.List.Extra
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Refact.Types hiding (Match)
-import Data.Generics.Uniplate.DataOnly (universe, universeBi, transformBi)
+import GHC.Util.Traverse (declAllLBinds, declTopExprs, exprHasQuasiQuote, foldlExprChildren, patHasExpr, patUniverse)
+import Data.Generics.Uniplate.DataOnly (transformBi)
 
 import GHC.Types.Basic
 import GHC.Types.Fixity
@@ -129,7 +130,7 @@ import GHC.Hs
 import GHC.Types.Name.Occurrence
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
-import Language.Haskell.GhclibParserEx.GHC.Hs.Expr (isTypeApp, isOpApp, isLambda, isQuasiQuoteExpr, isVar, isDol, strToVar)
+import Language.Haskell.GhclibParserEx.GHC.Hs.Expr (isTypeApp, isOpApp, isLambda, isVar, isDol, strToVar)
 import Language.Haskell.GhclibParserEx.GHC.Hs.Pat (isWildPat)
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
@@ -139,10 +140,18 @@ import GHC.Util.HsExpr (allowLeftSection, allowRightSection, niceLambdaR, lambda
 import GHC.Util.View
 
 lambdaHint :: DeclHint
-lambdaHint _ _ x
-    =  concatMap (uncurry lambdaExp) (universeParentBi x)
+lambdaHint _ _ x =
+    revFast (foldl' (walkExpr Nothing) [] (declTopExprs x))
     ++ concatMap (uncurry lambdaBind) binds
   where
+    revFast [] = []
+    revFast [a] = [a]
+    revFast xs = reverse xs
+
+    walkExpr parent !acc e =
+        let !acc1 = foldl' (flip (:)) acc (lambdaExp parent e)
+         in foldlExprChildren (walkExpr (Just e)) acc1 e
+
     binds =
         ( case x of
             -- Turn a top-level HsBind under a ValD into an LHsBind.
@@ -150,7 +159,7 @@ lambdaHint _ _ x
             L loc (ValD _ bind) -> ((L loc bind, Decl) :)
             _ -> id
         )
-            ((,Bind) <$> universeBi x)
+            ((,Bind) <$> declAllLBinds x)
 
 lambdaBind :: LHsBind GhcPs -> RType -> [Idea]
 lambdaBind
@@ -159,7 +168,7 @@ lambdaBind
             L _ [L _ (Match _ ctxt@(FunRhs _ Prefix _ _) (L _ pats) (GRHSs _ [L _ (GRHS _ [] origBody@(L loc2 _))] bind))]}}) rtype
     | EmptyLocalBinds _ <- bind
     , isLambda $ fromParen origBody
-    , null (universeBi pats :: [HsExpr GhcPs])
+    , not (any patHasExpr pats)
     = let (newPats, newBody) = fromLambda . lambda pats $ origBody
           (sub, tpl) = mkSubtsAndTpl newPats newBody
           gen :: [LPat GhcPs] -> LHsExpr GhcPs -> Located (HsDecl GhcPs)
@@ -193,7 +202,7 @@ etaReduce :: [LPat GhcPs] -> LHsExpr GhcPs -> ([LPat GhcPs], LHsExpr GhcPs)
 etaReduce (unsnoc -> Just (ps, view -> PVar_ p)) (L _ (HsApp _ x (view -> Var_ y)))
     | p == y
     , y `notElem` vars x
-    , not $ any isQuasiQuoteExpr $ universe x
+    , not $ exprHasQuasiQuote x
     = etaReduce ps x
 etaReduce ps (L loc (OpApp _ x (isDol -> True) y)) = etaReduce ps (L loc (HsApp noExtField x y))
 etaReduce ps x = (ps, x)
@@ -231,7 +240,7 @@ lambdaExp p o@(L _ (HsLam _ LamSingle _))
     -- An exception is when the parent is `$`. Since `$` has the lowest precedence, it is
     -- always safe to apply this hint.
     , not (any isOpApp p) || not (isOpApp res) || any isDollarApp p
-    , not $ any isQuasiQuoteExpr $ universe res
+    , not $ exprHasQuasiQuote res
     , not $ "runST" `Set.member` Set.map occNameString (freeVars o)
     , let name = "Avoid lambda" ++ (if countRightSections res > countRightSections o then " using `infix`" else "")
     -- If the lambda's parent is an HsPar, and the result is also an HsPar, the span should include the parentheses.
@@ -244,11 +253,14 @@ lambdaExp p o@(L _ (HsLam _ LamSingle _))
     = [(if isVar res then warn else suggest) name (reLoc from) (reLoc res) (refact $ toSSA from)]
     where
         countRightSections :: LHsExpr GhcPs -> Int
-        countRightSections x = length [() | L _ (SectionR _ (view -> Var_ _) _) <- universe x]
+        countRightSections = go (0 :: Int)
+          where
+            go !n e@(L _ (SectionR _ (view -> Var_ _) _)) = foldlExprChildren go (n + 1) e
+            go !n e = foldlExprChildren go n e
 
 lambdaExp p o@(SimpleLambda origPats origBody)
     | isLambda (fromParen origBody)
-    , null (universeBi origPats :: [HsExpr GhcPs]) -- TODO: I think this checks for view patterns only, so maybe be more explicit about that?
+    , not (any patHasExpr origPats) -- TODO: I think this checks for view patterns only, so maybe be more explicit about that?
     , maybe True (not . isLambda) p =
     [suggest "Collapse lambdas" (reLoc o) (reLoc (lambda pats body)) [Replace Expr (toSSA o) subts template]]
     where
@@ -359,8 +371,8 @@ mkOrigPats funName pats = (zipWith munge vars pats', vars)
     -- Returns (chars in the pattern if the pattern contains wildcards, (whether the pattern contains wildcards, the pattern))
     f :: LPat GhcPs -> (Set String, (Bool, LPat GhcPs))
     f p
-      | any isWildPat (universe p) =
-          let used = Set.fromList [rdrNameStr name | (L _ (VarPat _ name)) <- universe p]
+      | any isWildPat (patUniverse p) =
+          let used = Set.fromList [rdrNameStr name | (L _ (VarPat _ name)) <- patUniverse p]
            in (used, (True, p))
       | otherwise = (mempty, (False, p))
 

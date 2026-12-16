@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
@@ -85,7 +86,7 @@ import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 import GHC.Util
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Traverse (declTopExprs, foldlExprChildren)
 import Data.Tuple.Extra
 import Data.Maybe
 import Data.List.Extra
@@ -99,12 +100,17 @@ unitFuncs :: [String]
 unitFuncs = ["when","unless","void"]
 
 monadHint :: DeclHint
-monadHint _ _ d = concatMap (f Nothing Nothing) $ childrenBi d
+monadHint _ _ d = revFast $ foldl' (f Nothing Nothing) [] (declTopExprs d)
     where
+        revFast [] = []
+        revFast [a] = [a]
+        revFast xs = reverse xs
+
         decl = declName d
-        f parentDo parentExpr x =
-            monadExp decl parentDo parentExpr x ++
-            concat [f (if isHsDo x then Just x else parentDo) (Just (i, x)) c | (i, c) <- zipFrom 0 $ children x]
+        f parentDo parentExpr !acc x =
+            let !acc1 = foldl' (flip (:)) acc (monadExp decl parentDo parentExpr x)
+                nextDo = if isHsDo x then Just x else parentDo
+             in snd $ foldlExprChildren (\(!i, !a) c -> (i + 1, f nextDo (Just (i, x)) a c)) (0 :: Int, acc1) x
 
         isHsDo (L _ HsDo{}) = True
         isHsDo _ = False
