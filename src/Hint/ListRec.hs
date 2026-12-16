@@ -31,7 +31,7 @@ fun [] = []; fun (x:xs) = f x xs ++ fun xs
 
 module Hint.ListRec(listRecHint) where
 
-import Hint.Type (DeclHint, Severity(Suggestion, Warning), idea, toSSA)
+import Hint.Type (DeclHint, Severity(Suggestion, Warning), hasDecBracket, idea, toSSA)
 
 import Data.Generics.Uniplate.DataOnly
 import Data.List.Extra
@@ -62,7 +62,7 @@ import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader
 
 listRecHint :: DeclHint
-listRecHint _ _ = concatMap f . universe
+listRecHint _ modu = if hasDecBracket modu then concatMap f . universe else f
     where
         f o = maybeToList $ do
             let x = o

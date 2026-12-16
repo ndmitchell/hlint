@@ -28,7 +28,7 @@
   - name: [DerivingVia, DeriveGeneric, DataKinds]
   - {name: CPP, within: HsColour} # so it can be disabled to avoid GPL code
   - {name: CPP, within: CmdLine}
-  - {name: BangPatterns, within: GHC.Util.Fixity} # Don't think this one is really necessary
+  - {name: BangPatterns, within: [GHC.All, GHC.Util.Fixity]} # Don't think this one is really necessary
 
 - flags:
   - default: false

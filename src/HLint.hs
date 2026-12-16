@@ -201,7 +201,9 @@ getIdeas cmd@CmdMain{..} settings = do
     let flags = cmdParseFlags cmd
     ideas <- if cmdCross
         then applyHintFiles flags settings cmdFiles
-        else concat <$> parallel cmdThreads [evaluateList =<< applyHintFile flags settings x Nothing | x <- cmdFiles]
+        else do
+            let pflags = prepareParseFlags (parseFlagsAddFixities [x | Infix x <- settings] flags)
+            concat <$> parallel cmdThreads [evaluateList =<< applyHintFilePreparedFlags pflags settings x Nothing | x <- cmdFiles]
     pure $ if not (null cmdOnly)
         then [i | i <- ideas, ideaHint i `elem` cmdOnly]
         else ideas
