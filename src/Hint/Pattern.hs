@@ -61,9 +61,10 @@ otherwise = True
 
 module Hint.Pattern(patternHint) where
 
-import Hint.Type(DeclHint,Idea,modComments,firstDeclComments,ideaTo,toSSA,toRefactSrcSpan,suggest,suggestRemove,warn)
+import Hint.Type(DeclHint,Idea,modLangExtSet,ideaTo,toSSA,toRefactSrcSpan,suggest,suggestRemove,warn)
 import GHC.Util.Traverse (foldlExprChildren, foldlPatChildren)
 import Data.Function
+import Data.HashSet qualified as Set
 import Data.List.Extra
 import Data.Maybe
 import Data.Either
@@ -78,7 +79,6 @@ import GHC.Types.Name.Occurrence
 import GHC.Types.Basic hiding (Pattern)
 import GHC.Data.Strict qualified
 
-import GHC.Util
 import Language.Haskell.GhclibParserEx.GHC.Hs.Pat
 import Language.Haskell.GhclibParserEx.GHC.Hs.Expr
 import Language.Haskell.GhclibParserEx.GHC.Utils.Outputable
@@ -88,12 +88,7 @@ patternHint :: DeclHint
 patternHint _scope modu = \x@(L declLoc _) ->
     revFast (goDecl declLoc strict [] x)
   where
-    -- Comments appearing without an empty line before the first
-    -- declaration in a module are now associated with the declaration
-    -- not the module so to be safe, look also at `firstDeclComments
-    -- modu`
-    -- (https://gitlab.haskell.org/ghc/ghc/-/merge_requests/9517).
-    !strict = "Strict" `elem` concatMap snd (languagePragmas (pragmas (modComments modu) ++ pragmas (firstDeclComments modu)))
+    !strict = "Strict" `Set.member` modLangExtSet modu
 
     revFast [] = []
     revFast [a] = [a]

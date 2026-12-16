@@ -31,7 +31,9 @@ directives = words $
 
 
 commentHint :: ModuHint
-commentHint _ m = concatMap chk (ghcComments m)
+commentHint _ m
+  | not (hasInterestingComments m) = []
+  | otherwise = concatMap chk (ghcComments m)
     where
         chk :: LEpaComment -> [Idea]
         chk comm
