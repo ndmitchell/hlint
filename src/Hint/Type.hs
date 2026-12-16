@@ -31,7 +31,9 @@ instance Semigroup Hint where
     Hint x1 x2 x3 <> Hint y1 y2 y3 = Hint
         (\a b -> x1 a b ++ y1 a b)
         (\a b c -> x2 a b c ++ y2 a b c)
-        (\a b c d -> x3 a b c d ++ y3 a b c d)
+        -- Apply both to the module before the declarations, so that work a
+        -- hint does per module is shared by all of the module's declarations.
+        (\a b c -> let x = x3 a b c; y = y3 a b c in \d -> x d ++ y d)
 
 instance Monoid Hint where
     mempty = Hint (\_ _ -> []) (\_ _ _ -> []) (\_ _ _ _ -> [])
