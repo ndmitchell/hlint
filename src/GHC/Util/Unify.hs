@@ -293,9 +293,9 @@ unifyPat' nm x y =
   unifyDef' nm x y
 
 unifyType' :: NameMatch -> LHsType GhcPs -> LHsType GhcPs -> Maybe (Subst (LHsExpr GhcPs))
-unifyType' nm (L loc (HsTyVar _ _ x)) y =
+unifyType' nm (L _ (HsTyVar _ _ x)) y =
   let wc = HsWC noExtField y :: LHsWcType (NoGhcTc GhcPs)
       unused = strToVar "__unused__"
-      appType = L loc (HsAppType noAnn unused wc)
+      appType = noLocA (HsAppType noAnn unused wc)
  in Just $ Subst [(rdrNameStr x, appType)]
 unifyType' nm x y = unifyDef' nm x y

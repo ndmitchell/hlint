@@ -14,7 +14,7 @@ import GHC.Types.Name
 import GHC.Hs
 import GHC.Types.SrcLoc
 
-import Data.Generics.Uniplate.DataOnly
+import GHC.Util.Traverse (exprChildren, patChildren)
 import Data.Monoid
 import Data.Semigroup
 import Data.List.Extra
@@ -161,7 +161,7 @@ instance FreeVars (LocatedA (HsExpr GhcPs)) where
   -- freeVars (e@(L _ EViewPat{})) = freeVars $ children e -- View pattern.
   -- freeVars (e@(L _ ELazyPat{})) = freeVars $ children e -- Lazy pattern.
 
-  freeVars e = freeVars $ children e
+  freeVars e = freeVars $ exprChildren e
 
 instance FreeVars (HsTupArg GhcPs) where
   freeVars (Present _ args) = freeVars args
@@ -195,7 +195,7 @@ instance AllVars (LocatedA (Pat GhcPs)) where
   -- allVars p@TuplePat{} = allVars $ children p -- Tuple sub patterns.
   -- allVars p@SumPat{} = allVars $ children p -- Anonymous sum pattern.
 
-  allVars p = allVars $ children p
+  allVars p = allVars $ patChildren p
 
 instance AllVars (LocatedA (HsFieldBind (LocatedA (FieldOcc GhcPs)) (LocatedA (Pat GhcPs)))) where
    allVars (L _ (HsFieldBind _ _ x _)) = allVars x

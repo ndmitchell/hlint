@@ -11,6 +11,7 @@ import Control.Exception.Extra
 import Control.Concurrent.Extra
 import System.Console.CmdArgs.Verbosity
 import GHC.Util.DynFlags
+import Data.Either.Extra (fromRight)
 import Data.List.Extra
 import GHC.Conc
 import System.Directory
@@ -170,7 +171,7 @@ runHints :: [String] -> [Setting] -> Cmd -> IO [Idea]
 runHints args settings cmd@CmdMain{..} =
     withNumCapabilities cmdThreads $ do
         let outStrLn = whenNormal . putStrLn
-        ideas <- filterIdeas <$> getIdeas cmd settings
+        ideas <- getIdeas cmd settings keepIdea
         if cmdJson then
             putStrLn $ showIdeasJson ideas
          else if cmdCC then
@@ -193,18 +194,27 @@ runHints args settings cmd@CmdMain{..} =
         | cmdShowAll = []
         | cmdIgnoreSuggestions = [Ignore, Suggestion]
         | otherwise = [Ignore]
-    filterIdeas = filter (\i -> ideaSeverity i `notElem` filteredSeverities)
+    keepIdea i = ideaSeverity i `notElem` filteredSeverities
+        && (null cmdOnly || ideaHint i `elem` cmdOnly)
 
-getIdeas :: Cmd -> [Setting] -> IO [Idea]
-getIdeas cmd@CmdMain{..} settings = do
+getIdeas :: Cmd -> [Setting] -> (Idea -> Bool) -> IO [Idea]
+getIdeas cmd@CmdMain{..} settings keep = do
     settings <- pure $ settings ++ map (Builtin . fst) builtinHints
     let flags = cmdParseFlags cmd
-    ideas <- if cmdCross
-        then applyHintFiles flags settings cmdFiles
-        else concat <$> parallel cmdThreads [evaluateList =<< applyHintFile flags settings x Nothing | x <- cmdFiles]
-    pure $ if not (null cmdOnly)
-        then [i | i <- ideas, ideaHint i `elem` cmdOnly]
-        else ideas
+    if cmdCross
+        then filter keep <$> applyHintFiles flags settings cmdFiles
+        else do
+            let prepared = prepareApply flags settings
+            if cmdThreads <= 1
+                then concat <$> parallel 1 [finish =<< applyHintFilePrepared prepared x Nothing | x <- cmdFiles]
+                else do
+                    sized <- mapM (\x -> do
+                        sz <- if x == "-" then pure 0 else fromRight 0 <$> try_ (getFileSize x)
+                        pure (sz, finish =<< applyHintFilePrepared prepared x Nothing)) cmdFiles
+                    concat <$> parallelPrioritised cmdThreads sized
+    where
+        finish :: [Idea] -> IO [Idea]
+        finish = mapM (evaluate . forceIdea) . filter keep
 
 -- #746: run refactor even if no hint, which ensures consistent output
 -- whether there are hints or not.
@@ -241,7 +251,3 @@ handleReporting showideas cmd@CmdMain{..} = do
         formatOutput number name =
             if number == 0 then "No " ++ name ++ "s" else show number ++ " " ++ name ++ ['s' | number/=1]
 
-evaluateList :: [a] -> IO [a]
-evaluateList xs = do
-    evaluate $ length xs
-    pure xs

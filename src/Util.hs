@@ -1,10 +1,13 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ExistentialQuantification, Rank2Types #-}
 
 module Util(
     forceList,
     gzip, universeParentBi,
     exitMessage, exitMessageImpure,
-    getContentsUTF8, wildcardMatch
+    getContentsUTF8,
+    wildcardMatch,
+    WildcardMatcher(WmAny), compileWildcard, compileWildcardOrAny, matchWildcard
     ) where
 
 import System.Exit
@@ -85,4 +88,113 @@ universeParentBi = concatMap universeParent . childrenBi
 --
 -- See this issue for details: <https://github.com/ndmitchell/hlint/issues/402>.
 wildcardMatch :: FilePattern -> String -> Bool
-wildcardMatch p m = let f = replace "." "/" in f p ?== f m
+wildcardMatch p = matchWildcard (compileWildcard p)
+
+-- | A pre-compiled matcher equivalent to 'wildcardMatch', avoiding repeated
+--   string replacement and glob parsing on every match attempt.
+data WildcardMatcher
+    = WmAny
+    | WmSingleSeg
+    | WmExact !String
+    | WmPrefixDot !String
+    | WmSuffixDot !String
+    | WmPrefixOne !String
+    | WmSuffixInLastSeg !String
+    | WmContainsSeg !String
+    | WmFallback !(String -> Bool)
+
+isSep :: Char -> Bool
+isSep c = c == '.' || c == '/'
+{-# INLINE isSep #-}
+
+normDots :: String -> String
+normDots = map (\c -> if c == '/' then '.' else c)
+
+normSlashes :: String -> String
+normSlashes = map (\c -> if c == '.' then '/' else c)
+
+-- | Compile a 'FilePattern' where @""@ matches anything (as used in
+--   @Classify@ and @Hint.Restrict@ @within@ clauses).
+compileWildcardOrAny :: FilePattern -> WildcardMatcher
+compileWildcardOrAny "" = WmAny
+compileWildcardOrAny p = compileWildcard p
+
+-- | Compile a 'FilePattern' with exact 'wildcardMatch' semantics.
+compileWildcard :: FilePattern -> WildcardMatcher
+compileWildcard p
+    | norm == "**" = WmAny
+    | norm == "*" = WmSingleSeg
+    | '*' `notElem` norm = WmExact norm
+    | Just mid <- stripPrefix "**." norm >>= stripSuffix ".**"
+    , not (null mid), '*' `notElem` mid, '.' `notElem` mid = WmContainsSeg mid
+    | Just pre <- stripSuffix ".**" norm
+    , not (null pre), '*' `notElem` pre = WmPrefixDot pre
+    | Just suf <- stripPrefix "**." norm
+    , not (null suf), '*' `notElem` suf = WmSuffixDot suf
+    | Just pre <- stripSuffix ".*" norm
+    , not (null pre), '*' `notElem` pre = WmPrefixOne pre
+    | Just suf <- stripPrefix "**.*" norm
+    , '*' `notElem` suf, '.' `notElem` suf = WmSuffixInLastSeg suf
+    | otherwise =
+        let !pat = normSlashes p
+            !fn = (pat ?==)
+         in WmFallback (fn . normSlashes)
+  where
+    !norm = normDots p
+
+matchWildcard :: WildcardMatcher -> String -> Bool
+matchWildcard WmAny _ = True
+matchWildcard WmSingleSeg m = not (any isSep m)
+matchWildcard (WmExact s) m = eqNorm s m
+matchWildcard (WmPrefixDot pre) m = matchPrefixDot pre m
+matchWildcard (WmSuffixDot suf) m = matchSuffixDot suf m
+matchWildcard (WmPrefixOne pre) m = matchPrefixOne pre m
+matchWildcard (WmSuffixInLastSeg suf) m = suf `isSuffixOf` lastSeg m
+matchWildcard (WmContainsSeg seg) m = containsSeg seg m
+matchWildcard (WmFallback f) m = f m
+{-# INLINE matchWildcard #-}
+
+eqNorm :: String -> String -> Bool
+eqNorm [] [] = True
+eqNorm (a : as) (b : bs) = (a == b || (a == '.' && b == '/')) && eqNorm as bs
+eqNorm _ _ = False
+
+matchPrefixDot :: String -> String -> Bool
+matchPrefixDot [] [] = True
+matchPrefixDot [] (c : _) = isSep c
+matchPrefixDot (a : as) (b : bs) = (a == b || (a == '.' && b == '/')) && matchPrefixDot as bs
+matchPrefixDot _ _ = False
+
+matchPrefixOne :: String -> String -> Bool
+matchPrefixOne [] (c : rest) = isSep c && not (any isSep rest)
+matchPrefixOne (a : as) (b : bs) = (a == b || (a == '.' && b == '/')) && matchPrefixOne as bs
+matchPrefixOne _ _ = False
+
+matchSuffixDot :: String -> String -> Bool
+matchSuffixDot suf m = eqNorm suf m || go m
+  where
+    go [] = False
+    go (c : cs)
+        | isSep c && eqNorm suf cs = True
+        | otherwise = go cs
+
+lastSeg :: String -> String
+lastSeg s = go s s
+  where
+    go best [] = best
+    go best (c : cs)
+        | isSep c = go cs cs
+        | otherwise = go best cs
+
+containsSeg :: String -> String -> Bool
+containsSeg seg = go
+  where
+    go s = matchSeg seg s || skip s
+    matchSeg [] [] = True
+    matchSeg [] (c : _) = isSep c
+    matchSeg (a : as) (b : bs) = a == b && matchSeg as bs
+    matchSeg _ _ = False
+    skip [] = False
+    skip (c : cs)
+        | isSep c = go cs
+        | otherwise = skip cs

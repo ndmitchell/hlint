@@ -71,6 +71,7 @@ library
     , containers
     , cpphs                 >=1.20.1
     , data-default          >=0.3
+    , deepseq
     , deriving-aeson        >=0.2
     , directory
     , extra                 >=1.7.3
@@ -124,11 +125,13 @@ library
     GHC.Util.ApiAnnotation
     GHC.Util.Brackets
     GHC.Util.DynFlags
+    GHC.Util.Fixity
     GHC.Util.FreeVars
     GHC.Util.HsDecl
     GHC.Util.HsExpr
     GHC.Util.Scope
     GHC.Util.SrcLoc
+    GHC.Util.Traverse
     GHC.Util.Unify
     GHC.Util.View
     Hint.All
@@ -143,6 +146,7 @@ library
     Hint.List
     Hint.ListRec
     Hint.Match
+    Hint.Match.Index
     Hint.Monad
     Hint.Naming
     Hint.Negation
@@ -167,6 +171,7 @@ library
     Test.All
     Test.Annotations
     Test.InputOutput
+    Test.Traverse
     Test.Util
     Timing
     Util

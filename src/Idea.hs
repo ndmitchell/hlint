@@ -6,11 +6,12 @@ module Idea(
     rawIdea, idea, suggest, suggestRemove, ideaRemove, warn, ignore,
     rawIdeaN, suggestN, ignoreNoSuggestion,
     showIdeasJson, showIdeaANSI,
-    ideaFile,
+    ideaFile, forceIdea,
     Note(..), showNotes,
     Severity(..),
     ) where
 
+import Control.DeepSeq (rnf)
 import Data.List.Extra
 import Config.Type
 import HsColour
@@ -37,6 +38,15 @@ data Idea = Idea
     ,ideaRefactoring :: [Refactoring R.SrcSpan] -- ^ How to perform this idea
     }
     deriving Eq
+
+-- | Evaluate an idea fully. Its text is otherwise computed lazily from the
+--   syntax tree it came from, which keeps the whole module alive until the
+--   idea is shown.
+forceIdea :: Idea -> Idea
+forceIdea i@Idea{..} =
+    rnf ideaModule `seq` rnf ideaDecl `seq` ideaSeverity `seq` rnf ideaHint `seq`
+    ideaSpan `seq` rnf ideaFrom `seq` rnf ideaTo `seq`
+    rnf (map show ideaNote) `seq` rnf (show ideaRefactoring) `seq` i
 
 ideaFile :: Idea -> String
 ideaFile idea =

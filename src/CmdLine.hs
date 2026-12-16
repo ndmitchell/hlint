@@ -270,17 +270,18 @@ getFile _ path _ (Just tmpfile) "-" =
 getFile _ path _ Nothing "-" = pure ["-"]
 getFile _ [] exts _ file = exitMessage $ "Couldn't find file: " ++ file
 getFile ignore (p:ath) exts t file = do
-    isDir <- doesDirectoryExist $ p <\> file
-    if isDir then do
-        let ignoredDirectories = ["dist", "dist-newstyle"]
-            avoidDir x = let y = takeFileName x in "_" `isPrefixOf` y || ("." `isPrefixOf` y && not (all (== '.') y)) || y `elem` ignoredDirectories || ignore x
-            avoidFile x = let y = takeFileName x in "." `isPrefixOf` y || ignore x
-        xs <- listFilesInside (pure . not . avoidDir) $ p <\> file
-        pure [x | x <- xs, drop1 (takeExtension x) `elem` exts, not $ avoidFile x]
+    let path = p <\> file
+    isFil <- doesFileExist path
+    if isFil then
+        pure [path | not $ ignore path]
      else do
-        isFil <- doesFileExist $ p <\> file
-        if isFil then
-            pure [p <\> file | not $ ignore $ p <\> file]
+        isDir <- doesDirectoryExist path
+        if isDir then do
+            let ignoredDirectories = ["dist", "dist-newstyle"]
+                avoidDir x = let y = takeFileName x in "_" `isPrefixOf` y || ("." `isPrefixOf` y && not (all (== '.') y)) || y `elem` ignoredDirectories || ignore x
+                avoidFile x = let y = takeFileName x in "." `isPrefixOf` y || ignore x
+            xs <- listFilesInside (pure . not . avoidDir) path
+            pure [x | x <- xs, drop1 (takeExtension x) `elem` exts, not $ avoidFile x]
          else do
             res <- getModule p exts file
             case res of
