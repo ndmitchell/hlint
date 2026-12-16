@@ -1,5 +1,7 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- | Pre-filtering of @lhs ==> rhs@ match rules.
 --
@@ -29,42 +31,56 @@ module Hint.Match.Index
   , Subject (..)
   , subjects
   , candidates
+  , foldCandidates
   ) where
 
-import Data.Generics.Uniplate.DataOnly (children, universe)
+import Data.Bits ((.|.), (.&.), shiftL)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.Data (constrIndex, dataTypeConstrs, dataTypeOf, toConstr)
 import Data.List (minimumBy, sort)
+import Data.List qualified as List
 import Data.List.Extra (merge, zipFrom, zipWithFrom)
 import Data.Ord (comparing)
+import Data.Vector (Vector)
+import Data.Vector qualified as V
+import Data.Word (Word64)
 
-import GHC.Data.FastString (FastString, fsLit, uniqueOfFS)
+import GHC.Data.FastString (FastString, uniqueOfFS)
 import GHC.Hs
 import GHC.Types.Name.Occurrence (occNameFS)
-import GHC.Types.Name.Reader (RdrName, mkVarUnqual, rdrNameOcc)
+import GHC.Types.Name.Reader (rdrNameOcc)
 import GHC.Types.SrcLoc (GenLocated (..), unLoc)
+import GHC.Util.Traverse (exprChildren, exprUniverse)
 import Language.Haskell.GhclibParserEx.GHC.Types.Name.Reader (rdrNameStr)
 
 import Config.Type (isUnifyVar)
 
+-- | An anchored rule entry: rule id, required root tag (-1 if wildcard),
+--   and required name ids other than the anchor itself.
+data AnchorRule = AnchorRule !Int !Int ![Int]
+
 -- | Rules of type @a@, indexed by the names their left-hand side requires.
 data RuleIndex a = RuleIndex
-  { ruleById :: !(IntMap a)
+  { ruleById :: !(Vector a)
     -- ^ Rules by their position in the original rule list.
   , nameIds :: !(IntMap Int)
     -- ^ Dense ids for every required name, keyed by the 'FastString' unique.
-  , byAnchor :: !(IntMap [(Int, [Int])])
-    -- ^ For each name id, the rules anchored on it with all their required
-    -- name ids. Each rule is anchored on exactly one of its required names.
-  , rootOf :: !(IntMap Int)
-    -- ^ The constructor index at the root of each rule whose left-hand side
-    -- is not a unification variable.
-  , unanchoredByRoot :: !(IntMap [Int])
-    -- ^ For each constructor at the root of a subexpression, the rules that
+  , byAnchor :: !(Vector [AnchorRule])
+    -- ^ For each name id, the rules anchored on it with their root and extra
+    -- required name ids. Each rule is anchored on exactly one of its required names.
+  , anchorRootMask :: !(Vector Word64)
+    -- ^ For each name id, bitmask of expression root tags that at least one
+    --   rule anchored on that name can match.
+  , globalAnchoredRoots :: !Word64
+    -- ^ Bitmask of expression root tags that at least one anchored rule can match.
+  , unanchoredByRoot :: !(Vector [Int])
+    -- ^ For each constructor tag at the root of a subexpression, the rules that
     -- require no names and may match it, in order.
+  , unanchoredRulesByRoot :: !(Vector [a])
+    -- ^ Pre-resolved unanchored rules per root tag, avoiding per-node mapping
+    --   when there are no anchored hits.
   }
 
 -- | A subexpression to try rules on, with its parent and child position (as
@@ -75,36 +91,113 @@ data Subject = Subject
   , subjectExpr :: LHsExpr GhcPs
   , subjectNames :: !IntSet
   , subjectRoot :: !Int
-    -- ^ The index of the constructor at its root.
+    -- ^ The tag of the constructor at its root.
   }
+
+numRootTags :: Int
+numRootTags = 39
+
+anyRootTag, appRootTag, opRootTag :: Int
+anyRootTag = -1
+appRootTag = 7
+opRootTag = 9
+
+-- | Dense constructor tag for an 'HsExpr' root, matching the 40 constructors
+--   of 'HsExpr'. Avoids 'Data.Data.toConstr' overhead on every subexpression.
+exprRootTag :: HsExpr GhcPs -> Int
+exprRootTag e = case e of
+  HsVar{} -> 0
+  HsUnboundVar{} -> 1
+  HsOverLabel{} -> 2
+  HsIPVar{} -> 3
+  HsOverLit{} -> 4
+  HsLit{} -> 5
+  HsLam{} -> 6
+  HsApp{} -> 7
+  HsAppType{} -> 8
+  OpApp{} -> 9
+  NegApp{} -> 10
+  HsPar{} -> 11
+  SectionL{} -> 12
+  SectionR{} -> 13
+  ExplicitTuple{} -> 14
+  ExplicitSum{} -> 15
+  HsCase{} -> 16
+  HsIf{} -> 17
+  HsMultiIf{} -> 18
+  HsLet{} -> 19
+  HsDo{} -> 20
+  ExplicitList{} -> 21
+  RecordCon{} -> 22
+  RecordUpd{} -> 23
+  HsGetField{} -> 24
+  HsProjection{} -> 25
+  ExprWithTySig{} -> 26
+  ArithSeq{} -> 27
+  HsTypedBracket{} -> 28
+  HsUntypedBracket{} -> 29
+  HsTypedSplice{} -> 30
+  HsUntypedSplice{} -> 31
+  HsProc{} -> 32
+  HsStatic{} -> 33
+  HsPragE{} -> 34
+  HsEmbTy{} -> 35
+  HsForAll{} -> 36
+  HsQual{} -> 37
+  HsFunArr{} -> 38
+{-# INLINE exprRootTag #-}
+
+fitsRoot :: Int -> Int -> Bool
+fitsRoot ruleRoot subjRoot =
+  ruleRoot == anyRootTag
+    || ruleRoot == subjRoot
+    || (ruleRoot == appRootTag && subjRoot == opRootTag)
+{-# INLINE fitsRoot #-}
+
+ruleRootMask :: Int -> Word64
+ruleRootMask rRoot
+  | rRoot == anyRootTag = (1 `shiftL` numRootTags) - 1
+  | rRoot == appRootTag = (1 `shiftL` appRootTag) .|. (1 `shiftL` opRootTag)
+  | otherwise = 1 `shiftL` rRoot
 
 buildRuleIndex :: forall a. (a -> LHsExpr GhcPs) -> [a] -> RuleIndex a
 buildRuleIndex lhsOf rules =
-  RuleIndex
-    { ruleById = IntMap.fromList numbered
+  let !ruleVec = V.fromList rules
+      !unancIds = V.generate numRootTags (\t -> [i | (i, rt) <- unanchored, fitsRoot rt t])
+      !unancRules = V.map (map (ruleVec V.!)) unancIds
+      !anchorVec = V.generate numNames (\n -> IntMap.findWithDefault [] n anchoredMap)
+      !maskVec = V.map (List.foldl' (\acc (AnchorRule _ rr _) -> acc .|. ruleRootMask rr) 0) anchorVec
+      !globalMask = V.foldl' (.|.) 0 maskVec
+   in RuleIndex
+    { ruleById = ruleVec
     , nameIds = ids
-    , byAnchor = IntMap.fromListWith (flip (++)) anchored
-    , rootOf = roots
-    , unanchoredByRoot = IntMap.fromList
-        [(t, [i | i <- unanchored, fits roots i t]) | t <- [1 .. length (dataTypeConstrs $ dataTypeOf (undefined :: HsExpr GhcPs))]]
+    , byAnchor = anchorVec
+    , anchorRootMask = maskVec
+    , globalAnchoredRoots = globalMask
+    , unanchoredByRoot = unancIds
+    , unanchoredRulesByRoot = unancRules
     }
   where
-    roots :: IntMap Int
-    roots = IntMap.fromList [(i, t) | (i, r) <- numbered, Just t <- [rootConstructor $ lhsOf r]]
-
-    unanchored :: [Int]
-    unanchored = [i | (i, []) <- required]
-
     numbered :: [(Int, a)]
     numbered = zipFrom 0 rules
+
+    roots :: IntMap Int
+    roots = IntMap.fromList [(i, rootTag $ lhsOf r) | (i, r) <- numbered]
+
+    unanchored :: [(Int, Int)]
+    unanchored = [(i, roots IntMap.! i) | (i, []) <- required]
 
     requiredFS :: [(Int, [FastString])]
     requiredFS = [(i, requiredNames $ lhsOf r) | (i, r) <- numbered]
 
+    uniqueNames :: [Int]
+    uniqueNames = IntSet.toList . IntSet.fromList $ concatMap (map uniqueOfFS . snd) requiredFS
+
+    numNames :: Int
+    numNames = length uniqueNames
+
     ids :: IntMap Int
-    ids =
-      IntMap.fromList $
-        flip zip [0 ..] $ IntSet.toList . IntSet.fromList $ concatMap (map uniqueOfFS . snd) requiredFS
+    ids = IntMap.fromList $ zip uniqueNames [0 ..]
 
     required :: [(Int, [Int])]
     required =
@@ -117,78 +210,252 @@ buildRuleIndex lhsOf rules =
     ruleCount :: IntMap Int
     ruleCount = IntMap.fromListWith (+) [(n, 1 :: Int) | (_, ns) <- required, n <- ns]
 
-    anchored :: [(Int, [(Int, [Int])])]
-    anchored =
-      [ (anchor, [(i, ns)])
-      | (i, ns@(_ : _)) <- required
-      , let anchor = minimumBy (comparing (ruleCount IntMap.!)) ns
-      ]
+    anchoredMap :: IntMap [AnchorRule]
+    anchoredMap =
+      IntMap.fromListWith (flip (++))
+        [ (anchor, [AnchorRule i (roots IntMap.! i) (filter (/= anchor) ns)])
+        | (i, ns@(_ : _)) <- required
+        , let anchor = minimumBy (comparing (ruleCount IntMap.!)) ns
+        ]
 
 -- | Occurrence names of the variables in a rule's left-hand side, excluding
 -- unification variables.
 requiredNames :: LHsExpr GhcPs -> [FastString]
 requiredNames lhs =
   [ occNameFS $ rdrNameOcc name
-  | L _ (HsVar _ located@(L _ name)) <- universe lhs
+  | L _ (HsVar _ located@(L _ name)) <- exprUniverse lhs
   , not . isUnifyVar $ rdrNameStr located
   ]
 
--- | The index of the constructor at the root of a rule's left-hand side, or
--- 'Nothing' for a unification variable, which matches any expression.
-rootConstructor :: LHsExpr GhcPs -> Maybe Int
-rootConstructor (L _ (HsVar _ name)) | isUnifyVar $ rdrNameStr name = Nothing
-rootConstructor (L _ e) = Just $ constrIndex $ toConstr e
-
--- | Whether a rule may match a subexpression, by their roots: the same
--- constructor, or an operator application for an application, which
--- unification rewrites into one.
-fits :: IntMap Int -> Int -> Int -> Bool
-fits roots i subjectRoot = case IntMap.lookup i roots of
-  Nothing -> True
-  Just t -> t == subjectRoot || (t == applicationIndex && subjectRoot == operatorIndex)
-
-applicationIndex, operatorIndex :: Int
-applicationIndex = constrIndex $ toConstr (HsApp noExtField hole hole :: HsExpr GhcPs)
-operatorIndex = constrIndex $ toConstr (OpApp noExtField hole hole hole :: HsExpr GhcPs)
-
-hole :: LHsExpr GhcPs
-hole = noLocA $ HsVar noExtField $ noLocA $ mkVarUnqual $ fsLit "_"
+-- | The constructor tag at the root of a rule's left-hand side, or
+-- 'anyRootTag' for a unification variable, which matches any expression.
+rootTag :: LHsExpr GhcPs -> Int
+rootTag (L _ (HsVar _ name)) | isUnifyVar $ rdrNameStr name = anyRootTag
+rootTag (L _ e) = exprRootTag e
 
 -- | Every subexpression of a root expression in pre-order, the same order
 -- as 'GHC.Util.HsExpr.universeParentExp'.
 subjects :: RuleIndex a -> LHsExpr GhcPs -> [Subject]
 subjects index root = snd (go Nothing root) []
   where
+    !nids = nameIds index
+
     go :: Maybe (Int, LHsExpr GhcPs) -> LHsExpr GhcPs -> (IntSet, [Subject] -> [Subject])
     go parent x =
-      let kids = zipWithFrom (\i c -> go (Just (i, x)) c) 0 $ children x
-          names = IntSet.unions (own x : map fst kids)
-          emit rest = names `seq` Subject parent x names (constrIndex $ toConstr $ unLoc x) : foldr (\(_, d) acc -> d acc) rest kids
-       in (names, emit)
+      case exprChildren x of
+        [] ->
+          let !names = own x
+              !rt = exprRootTag (unLoc x)
+           in (names, (Subject parent x names rt :))
+        [c0] ->
+          let !(n0, d0) = go (Just (0, x)) c0
+              !names = combineOwn x n0
+              !rt = exprRootTag (unLoc x)
+           in (names, \rest -> Subject parent x names rt : d0 rest)
+        [c0, c1] ->
+          let !(n0, d0) = go (Just (0, x)) c0
+              !(n1, d1) = go (Just (1, x)) c1
+              !names = combineOwn x (IntSet.union n0 n1)
+              !rt = exprRootTag (unLoc x)
+           in (names, \rest -> Subject parent x names rt : d0 (d1 rest))
+        cs ->
+          let kids = zipWithFrom (\i c -> go (Just (i, x)) c) 0 cs
+              !names = combineOwn x (List.foldl' (\acc (n, _) -> IntSet.union acc n) IntSet.empty kids)
+              !rt = exprRootTag (unLoc x)
+              emit rest = Subject parent x names rt : foldr (\(_, d) acc -> d acc) rest kids
+           in (names, emit)
 
     own :: LHsExpr GhcPs -> IntSet
-    own (L _ (HsVar _ (L _ name))) = maybe IntSet.empty IntSet.singleton $ nameId name
+    own (L _ (HsVar _ (L _ name))) =
+      maybe IntSet.empty IntSet.singleton (IntMap.lookup (uniqueOfFS . occNameFS $ rdrNameOcc name) nids)
     own _ = IntSet.empty
+    {-# INLINE own #-}
 
-    nameId :: RdrName -> Maybe Int
-    nameId name = IntMap.lookup (uniqueOfFS . occNameFS $ rdrNameOcc name) (nameIds index)
+    combineOwn :: LHsExpr GhcPs -> IntSet -> IntSet
+    combineOwn (L _ (HsVar _ (L _ name))) s =
+      case IntMap.lookup (uniqueOfFS . occNameFS $ rdrNameOcc name) nids of
+        Just nid -> IntSet.insert nid s
+        Nothing -> s
+    combineOwn _ s = s
+    {-# INLINE combineOwn #-}
 
 -- | The rules that may match a subexpression, in original rule order.
 candidates :: RuleIndex a -> Subject -> [a]
-candidates index subject =
-  map (ruleById index IntMap.!) $ merge unanchoredHere (sort anchoredHits)
+candidates index subject = candidatesFor index (subjectNames subject) (subjectRoot subject)
+
+candidatesFor :: RuleIndex a -> IntSet -> Int -> [a]
+candidatesFor index !present !rt
+  | IntSet.null present || (globalAnchoredRoots index .&. rtBit) == 0 =
+      unanchoredRulesByRoot index V.! rt
+  | otherwise =
+      let !anchors = byAnchor index
+          !masks = anchorRootMask index
+          anchoredHits = IntSet.foldr collect [] present
+          collect !n acc
+            | (masks V.! n .&. rtBit) == 0 = acc
+            | otherwise = foldr check acc (anchors V.! n)
+          check (AnchorRule i rRoot extra) acc
+            | fitsRoot rRoot rt && allPresent extra = i : acc
+            | otherwise = acc
+          allPresent [] = True
+          allPresent (k : ks) = IntSet.member k present && allPresent ks
+       in case anchoredHits of
+            [] -> unanchoredRulesByRoot index V.! rt
+            _ ->
+              let !rules = ruleById index
+                  unanchoredHere = unanchoredByRoot index V.! rt
+               in map (rules V.!) $ case unanchoredHere of
+                    [] -> sort anchoredHits
+                    _ -> merge unanchoredHere (sort anchoredHits)
   where
-    present :: IntSet
-    present = subjectNames subject
+    !rtBit = 1 `shiftL` rt
+{-# INLINE candidatesFor #-}
 
-    unanchoredHere :: [Int]
-    unanchoredHere = IntMap.findWithDefault [] (subjectRoot subject) (unanchoredByRoot index)
+data Emit r = Empty | Emit (r -> r)
 
-    anchoredHits :: [Int]
-    anchoredHits =
-      [ i
-      | n <- IntSet.toList present
-      , (i, ns) <- IntMap.findWithDefault [] n (byAnchor index)
-      , fits (rootOf index) i (subjectRoot subject)
-      , all (`IntSet.member` present) ns
-      ]
+(<+>) :: Emit r -> Emit r -> Emit r
+Empty <+> b = b
+a <+> Empty = a
+Emit f <+> Emit g = Emit (f . g)
+{-# INLINE (<+>) #-}
+
+-- | Fold over every subexpression of @root@ (in pre-order) that has at least
+--   one candidate rule, passing its parent, expression, and candidate rules.
+--   Avoids allocating 'Subject', 'Maybe (Int, LHsExpr)', child lists, boxed
+--   return tuples, and closures for subexpressions with no candidate rules.
+foldCandidates
+  :: forall a r
+  . RuleIndex a
+  -> LHsExpr GhcPs
+  -> (Maybe (Int, LHsExpr GhcPs) -> LHsExpr GhcPs -> [a] -> r -> r)
+  -> r
+  -> r
+foldCandidates index root onMatch acc0 =
+  case go False 0 root root of
+    (# _, Empty #) -> acc0
+    (# _, Emit f #) -> f acc0
+  where
+    !nids = nameIds index
+    !unancRules = unanchoredRulesByRoot index
+    !hasUnancVar = not (null (unancRules V.! 0))
+    !hasUnancLit = not (null (unancRules V.! 5))
+    !hasUnancOverLit = not (null (unancRules V.! 4))
+
+    mkEmit :: Bool -> Int -> LHsExpr GhcPs -> LHsExpr GhcPs -> IntSet -> Int -> Emit r -> Emit r
+    mkEmit hasParent pIdx pExpr x !names !rt kidsEmit =
+      case candidatesFor index names rt of
+        [] -> kidsEmit
+        cs ->
+          let !parent = if hasParent then Just (pIdx, pExpr) else Nothing
+           in Emit (onMatch parent x cs) <+> kidsEmit
+    {-# INLINE mkEmit #-}
+
+    go :: Bool -> Int -> LHsExpr GhcPs -> LHsExpr GhcPs -> (# IntSet, Emit r #)
+    go hasParent pIdx pExpr x@(L _ e) = case e of
+      HsVar _ (L _ name) ->
+        case IntMap.lookup (uniqueOfFS . occNameFS $ rdrNameOcc name) nids of
+          Just nid ->
+            let !ns = IntSet.singleton nid
+             in (# ns, mkEmit hasParent pIdx pExpr x ns 0 Empty #)
+          Nothing
+            | hasUnancVar -> (# IntSet.empty, mkEmit hasParent pIdx pExpr x IntSet.empty 0 Empty #)
+            | otherwise -> (# IntSet.empty, Empty #)
+      HsLit{}
+        | hasUnancLit -> (# IntSet.empty, mkEmit hasParent pIdx pExpr x IntSet.empty 5 Empty #)
+        | otherwise -> (# IntSet.empty, Empty #)
+      HsOverLit{}
+        | hasUnancOverLit -> (# IntSet.empty, mkEmit hasParent pIdx pExpr x IntSet.empty 4 Empty #)
+        | otherwise -> (# IntSet.empty, Empty #)
+      HsUnboundVar{} -> (# IntSet.empty, mkEmit hasParent pIdx pExpr x IntSet.empty 1 Empty #)
+      HsOverLabel{} -> (# IntSet.empty, mkEmit hasParent pIdx pExpr x IntSet.empty 2 Empty #)
+      HsIPVar{} -> (# IntSet.empty, mkEmit hasParent pIdx pExpr x IntSet.empty 3 Empty #)
+      HsProjection{} -> (# IntSet.empty, mkEmit hasParent pIdx pExpr x IntSet.empty 25 Empty #)
+      HsApp _ a b ->
+        let !(# n0, d0 #) = go True 0 x a
+            !(# n1, d1 #) = go True 1 x b
+            !ns = IntSet.union n0 n1
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 7 (d0 <+> d1) #)
+      OpApp _ a op b ->
+        let !(# n0, d0 #) = go True 0 x a
+            !(# n1, d1 #) = go True 1 x op
+            !(# n2, d2 #) = go True 2 x b
+            !ns = IntSet.union n0 (IntSet.union n1 n2)
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 9 (d0 <+> d1 <+> d2) #)
+      HsPar _ a ->
+        let !(# n0, d0 #) = go True 0 x a
+         in (# n0, mkEmit hasParent pIdx pExpr x n0 11 d0 #)
+      NegApp _ a _ ->
+        let !(# n0, d0 #) = go True 0 x a
+         in (# n0, mkEmit hasParent pIdx pExpr x n0 10 d0 #)
+      SectionL _ a b ->
+        let !(# n0, d0 #) = go True 0 x a
+            !(# n1, d1 #) = go True 1 x b
+            !ns = IntSet.union n0 n1
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 12 (d0 <+> d1) #)
+      SectionR _ a b ->
+        let !(# n0, d0 #) = go True 0 x a
+            !(# n1, d1 #) = go True 1 x b
+            !ns = IntSet.union n0 n1
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 13 (d0 <+> d1) #)
+      HsIf _ c t f ->
+        let !(# n0, d0 #) = go True 0 x c
+            !(# n1, d1 #) = go True 1 x t
+            !(# n2, d2 #) = go True 2 x f
+            !ns = IntSet.union n0 (IntSet.union n1 n2)
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 17 (d0 <+> d1 <+> d2) #)
+      ExplicitList _ es ->
+        let !(# ns, ds #) = goList x 0 es
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 21 ds #)
+      ExplicitTuple _ args _ ->
+        let !(# ns, ds #) = goTupArgs x 0 args
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 14 ds #)
+      RecordCon _ _ (HsRecFields _ flds _) ->
+        let !(# ns, ds #) = goRecFields x 0 flds
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 22 ds #)
+      RecordUpd _ a flds ->
+        let !(# n0, d0 #) = go True 0 x a
+            !(# n1, d1 #) = case flds of
+              RegularRecUpdFields _ fs -> goRecFields x 1 fs
+              OverloadedRecUpdFields _ fs -> goRecFields x 1 fs
+            !ns = IntSet.union n0 n1
+         in (# ns, mkEmit hasParent pIdx pExpr x ns 23 (d0 <+> d1) #)
+      HsGetField _ a _ ->
+        let !(# n0, d0 #) = go True 0 x a
+         in (# n0, mkEmit hasParent pIdx pExpr x n0 24 d0 #)
+      HsStatic _ a ->
+        let !(# n0, d0 #) = go True 0 x a
+         in (# n0, mkEmit hasParent pIdx pExpr x n0 33 d0 #)
+      HsPragE _ _ a ->
+        let !(# n0, d0 #) = go True 0 x a
+         in (# n0, mkEmit hasParent pIdx pExpr x n0 34 d0 #)
+      ExplicitSum _ _ _ a ->
+        let !(# n0, d0 #) = go True 0 x a
+         in (# n0, mkEmit hasParent pIdx pExpr x n0 15 d0 #)
+      _ ->
+        let !(# ns, ds #) = goList x 0 (exprChildren x)
+            !rt = exprRootTag e
+         in (# ns, mkEmit hasParent pIdx pExpr x ns rt ds #)
+
+    goTupArgs :: LHsExpr GhcPs -> Int -> [HsTupArg GhcPs] -> (# IntSet, Emit r #)
+    goTupArgs _ _ [] = (# IntSet.empty, Empty #)
+    goTupArgs p !i (Missing _ : rest) = goTupArgs p i rest
+    goTupArgs p !i (Present _ c : rest) =
+      let !(# n0, d0 #) = go True i p c
+          !(# n1, d1 #) = goTupArgs p (i + 1) rest
+       in (# IntSet.union n0 n1, d0 <+> d1 #)
+
+    goRecFields :: LHsExpr GhcPs -> Int -> [LocatedA (HsFieldBind lhs (LHsExpr GhcPs))] -> (# IntSet, Emit r #)
+    goRecFields _ _ [] = (# IntSet.empty, Empty #)
+    goRecFields p !i [L _ (HsFieldBind _ _ c _)] = go True i p c
+    goRecFields p !i (L _ (HsFieldBind _ _ c _) : rest) =
+      let !(# n0, d0 #) = go True i p c
+          !(# n1, d1 #) = goRecFields p (i + 1) rest
+       in (# IntSet.union n0 n1, d0 <+> d1 #)
+
+    goList :: LHsExpr GhcPs -> Int -> [LHsExpr GhcPs] -> (# IntSet, Emit r #)
+    goList _ _ [] = (# IntSet.empty, Empty #)
+    goList p !i [c] = go True i p c
+    goList p !i (c : cs) =
+      let !(# n0, d0 #) = go True i p c
+          !(# n1, d1 #) = goList p (i + 1) cs
+       in (# IntSet.union n0 n1, d0 <+> d1 #)

@@ -52,6 +52,7 @@ import Control.Monad
 import Data.Tuple.Extra
 import Data.Maybe
 import Config.Type
+import GHC.Util.Traverse
 import Data.Generics.Uniplate.DataOnly
 
 import GHC.Hs
@@ -113,20 +114,22 @@ dotVersion _ = []
 -- PERFORM THE MATCHING
 
 findIdeas :: RuleIndex HintRule -> Scope -> ModuleEx -> LHsDecl GhcPs -> [Idea]
-findIdeas index s _ decl = timed "Hint" "Match apply" $ forceList
-    [ (idea (hintRuleSeverity m) (hintRuleName m) (reLoc x) (reLoc y) [r]){ideaNote=notes}
-    | (name, expr) <- findDecls decl
-    , subject@Subject{subjectParent=parent, subjectExpr=x} <- subjects index expr
-    , m <- candidates index subject, Just (y, tpl, notes, subst) <- [matchIdea s name m parent x]
-    , let r = R.Replace R.Expr (toSSA x) subst (unsafePrettyPrint tpl)
-    ]
+findIdeas index s _ decl = timed "Hint" "Match apply" $ forceList $
+  foldr (\(name, expr) acc -> foldCandidates index expr (tryRules name) acc) [] (findDecls decl)
+  where
+    tryRules name parent x rules acc = foldr (tryRule name parent x) acc rules
+    tryRule name parent x m acc = case matchIdea s name m parent x of
+      Nothing -> acc
+      Just (y, tpl, notes, subst) ->
+        let r = R.Replace R.Expr (toSSA x) subst (unsafePrettyPrint tpl)
+         in (idea (hintRuleSeverity m) (hintRuleName m) (reLoc x) (reLoc y) [r]){ideaNote = notes} : acc
 
 -- | A list of root expressions, with their associated names
 findDecls :: LHsDecl GhcPs -> [(String, LHsExpr GhcPs)]
-findDecls x@(L _ (InstD _ (ClsInstD _ ClsInstDecl{cid_binds}))) =
-    [(fromMaybe "" $ bindName xs, x) | xs <- cid_binds, x <- childrenBi xs]
+findDecls (L _ (InstD _ (ClsInstD _ ClsInstDecl{cid_binds}))) =
+    [(fromMaybe "" $ bindName xs, x) | xs <- cid_binds, x <- bindTopExprs xs]
 findDecls (L _ RuleD{}) = [] -- Often rules contain things that HLint would rewrite.
-findDecls x = map (fromMaybe "" $ declName x,) $ childrenBi x
+findDecls x = map (fromMaybe "" $ declName x,) $ declTopExprs x
 
 matchIdea :: Scope
            -> String
@@ -148,7 +151,7 @@ matchIdea sb declName HintRule{..} parent x = do
   let rhs' | Just fun <- extra = rebracket1 $ noLocA (HsApp noExtField fun rhs)
            | otherwise = rhs
       (e, (tpl, substNoParens)) = substitute u rhs'
-      noParens = [varToStr $ fromParen x | L _ (HsApp _ (varToStr -> "_noParen_") x) <- universe tpl]
+      noParens = [varToStr $ fromParen x | L _ (HsApp _ (varToStr -> "_noParen_") x) <- exprUniverse tpl]
 
   u <- pure (removeParens noParens u)
 
@@ -160,7 +163,7 @@ matchIdea sb declName HintRule{..} parent x = do
   -- we have lambdas we might be moving, and QuasiQuotes, we might
   -- inadvertently break free vars because quasi quotes don't show
   -- what free vars they make use of.
-  guard $ not (any isLambda $ universe lhs) || not (any isQuasiQuoteExpr $ universe x)
+  guard $ not (exprHasLambda lhs) || not (exprHasQuasiQuote x)
 
   guard $ checkSide (unextendInstances <$> hintRuleSide) $ ("original", x) : ("result", res) : fromSubst u
   guard $ checkDefine declName parent rhs
