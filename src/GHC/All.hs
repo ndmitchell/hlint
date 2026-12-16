@@ -25,7 +25,7 @@ import Data.List
 import Data.List.NonEmpty qualified as NE
 import Data.List.Extra
 import Data.HashSet qualified as Set
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Word (Word8, Word64)
@@ -41,6 +41,7 @@ import Language.Preprocessor.Unlit (unlit)
 import Fixity
 import Extension
 import GHC.Data.FastString
+import GHC.Data.Strict qualified as Strict
 import GHC.Data.StringBuffer (StringBuffer, stringBufferFromByteString, stringToStringBuffer)
 import GHC.Driver.Config.Parser (initParserOpts)
 import GHC.Parser qualified
@@ -135,7 +136,10 @@ data ModuleEx = ModuleEx {
 }
 
 mkModuleEx :: Bool -> Bool -> Located (HsModule GhcPs) -> ModuleEx
-mkModuleEx interesting decBr ast = ModuleEx
+mkModuleEx = mkModuleExWithPragmas Nothing
+
+mkModuleExWithPragmas :: Maybe [(LEpaComment, String)] -> Bool -> Bool -> Located (HsModule GhcPs) -> ModuleEx
+mkModuleExWithPragmas mHdrPragmas interesting decBr ast = ModuleEx
     { ghcModule = ast
     , ghcComments = universeBi ast
     , hasInterestingComments = interesting
@@ -147,7 +151,9 @@ mkModuleEx interesting decBr ast = ModuleEx
     , modParsedExts = mapMaybe readExtension flatExts
     }
   where
-    allPs = pragmas (comments (hsmodAnn (hsmodExt (unLoc ast)))) ++ pragmas firstDeclAnns
+    allPs = case mHdrPragmas of
+        Just ps -> ps
+        Nothing -> pragmas (comments (hsmodAnn (hsmodExt (unLoc ast)))) ++ pragmas firstDeclAnns
     firstDeclAnns = case hsmodDecls (unLoc ast) of
         [] -> EpaCommentsBalanced [] []
         L ann _ : _ -> comments ann
@@ -241,9 +247,9 @@ impliedDisables ext = case Data.List.lookup ext extensionImplications of
   Just exts -> ext : snd exts
   Nothing -> [ext]
 
-parseFileSB :: FilePath -> DynFlags -> StringBuffer -> ParseResult (Located (HsModule GhcPs))
-parseFileSB filename flags sb =
-  unP GHC.Parser.parseModule (initParserState (initParserOpts flags) sb loc)
+parseFileWithOpts :: FilePath -> ParserOpts -> StringBuffer -> ParseResult (Located (HsModule GhcPs))
+parseFileWithOpts filename popts sb =
+  unP GHC.Parser.parseModule (initParserState popts sb loc)
   where
     loc = mkRealSrcLoc (mkFastString filename) 1 1
 
@@ -266,15 +272,19 @@ hasDecBracketStr [] = False
 --   for every file.
 data PreparedParseFlags = PreparedParseFlags
   { ppfFlags :: !ParseFlags
-  , ppfFlagsWithExts :: !DynFlags
-  , ppfFixityTable :: !FixityTable
+  , ppfFlagsWithExts :: DynFlags
+  , ppfParserOptsWithComments :: ParserOpts
+  , ppfParserOptsNoComments :: ParserOpts
+  , ppfFixityTable :: FixityTable
   , ppfCppCheck :: !(BS.ByteString -> Bool)
   }
 
 prepareParseFlags :: ParseFlags -> PreparedParseFlags
 prepareParseFlags flags = PreparedParseFlags
   { ppfFlags = flags
-  , ppfFlagsWithExts = withExtensions impliedEnabled impliedDisabled
+  , ppfFlagsWithExts = flagsWithExts
+  , ppfParserOptsWithComments = initParserOpts (flagsWithLang `gopt_set` Opt_KeepRawTokenStream)
+  , ppfParserOptsNoComments = initParserOpts flagsWithLang
   , ppfFixityTable = fixityTableFromParseFlags flags
   , ppfCppCheck = mkNeedsCppBS (cppFlags flags)
   }
@@ -282,6 +292,8 @@ prepareParseFlags flags = PreparedParseFlags
     (enable, disable) = ghcExtensionsFromParseFlags flags
     impliedEnabled = concatMap impliedEnables enable
     impliedDisabled = concatMap impliedDisables disable
+    flagsWithExts = withExtensions impliedEnabled impliedDisabled
+    flagsWithLang = lang_set flagsWithExts (baseLanguage flags)
 
 -- | Conservative, sound byte check for whether preprocessing can possibly
 --   change the input bytes. When 'False', 'runCpp' is guaranteed to return
@@ -378,8 +390,7 @@ parseModuleEx flags = parseModuleExPrepared (prepareParseFlags flags)
 
 -- | Like 'parseModuleEx', reusing pre-computed 'DynFlags' and 'FixityTable'.
 parseModuleExPrepared :: PreparedParseFlags -> FilePath -> Maybe String -> IO (Either ParseError ModuleEx)
-parseModuleExPrepared PreparedParseFlags{ppfFlags = flags, ppfFlagsWithExts = flagsWithExts, ppfFixityTable = baseFixTable, ppfCppCheck = needsCpp} file mstr = timedIO "Parse" file $ runExceptT $ do
-  let isLhs = takeExtension file == ".lhs"
+parseModuleExPrepared PreparedParseFlags{ppfFlags = flags, ppfFlagsWithExts = flagsWithExts, ppfParserOptsWithComments = poptsWithComments, ppfParserOptsNoComments = poptsNoComments, ppfFixityTable = baseFixTable, ppfCppCheck = needsCpp} file mstr = timedIO "Parse" file $ runExceptT $ do
   case mstr of
     Nothing | nativeNewline /= CRLF -> do
       rawBytes <- liftIO (if file == "-" then BS.getContents else BS.readFile file)
@@ -392,22 +403,48 @@ parseModuleExPrepared PreparedParseFlags{ppfFlags = flags, ppfFlagsWithExts = fl
           let !bytes = fromMaybe rawBytes (BS.stripPrefix utf8Bom rawBytes)
               !sb0 = stringBufferFromByteString bytes
               lazyStr = T.unpack (T.decodeUtf8 bytes)
-          -- Read pragmas directly from the UTF-8 ByteString without unpacking to String.
-          dynFlags <- withExceptT (parsePragmasErr lazyStr) $ ExceptT (readPragmasSB flagsWithExts file sb0)
-          dynFlags <- pure $ lang_set dynFlags $ baseLanguage flags
-          let !runCppHere = xopt Cpp dynFlags && needsCpp bytes
-          if not runCppHere && not isLhs
-            then finishParse dynFlags sb0 lazyStr (hasCandidateBlockComment bytes) (hasDecBracketBS bytes)
-            else do
-              str <- if not runCppHere then pure lazyStr else liftIO $ runCpp (cppFlags flags) file lazyStr
-              let !sb1 = stringToStringBuffer (if isLhs then unlit file str else str)
-              dynFlags' <-
-                if not runCppHere
-                  then pure dynFlags
-                  else do
-                    df <- withExceptT (parsePragmasErr str) $ ExceptT (readPragmasSB flagsWithExts file (if isLhs then stringToStringBuffer str else sb1))
-                    pure $ lang_set df $ baseLanguage flags
-              finishParse dynFlags' sb1 str (hasCandidateBlockCommentStr str) (hasDecBracketStr str)
+              !interesting = hasCandidateBlockComment bytes
+              !decBr = hasDecBracketBS bytes
+          -- Fast path for standard .hs files with simple ASCII header pragmas:
+          -- extracts LANGUAGE/OPTIONS_GHC pragmas directly, skips getOptions and
+          -- parseDynamicFilePragma, reuses prebuilt ParserOpts when extensionFlags
+          -- are unchanged, and disables Opt_KeepRawTokenStream when no other
+          -- comments are needed.
+          case if isLhs then Nothing else scanHeaderPragmasBS file bytes of
+            Just (hdrPragmas, extChanges) -> do
+              let (!extChanged, !df1) = applyFastExtList extChanges flagsWithExts
+                  !dynFlags = if isNothing (baseLanguage flags) then df1 else lang_set df1 (baseLanguage flags)
+                  !runCppHere = xopt Cpp dynFlags && needsCpp bytes
+              if not runCppHere
+                then do
+                  let !popts
+                        | not extChanged = if interesting then poptsWithComments else poptsNoComments
+                        | otherwise = initParserOpts (if interesting then dynFlags `gopt_set` Opt_KeepRawTokenStream else dynFlags)
+                      !mPragmas = if interesting then Nothing else Just hdrPragmas
+                  finishParseWithOpts mPragmas popts sb0 lazyStr interesting decBr
+                else do
+                  str <- liftIO $ runCpp (cppFlags flags) file lazyStr
+                  let !sb1 = stringToStringBuffer str
+                  df <- withExceptT (parsePragmasErr str) $ ExceptT (readPragmasSB flagsWithExts file sb1)
+                  let !dynFlags' = lang_set df $ baseLanguage flags
+                  finishParse dynFlags' sb1 str (hasCandidateBlockCommentStr str) (hasDecBracketStr str)
+            Nothing -> do
+              -- Fallback: read pragmas via GHC and parse with Opt_KeepRawTokenStream.
+              dynFlags <- withExceptT (parsePragmasErr lazyStr) $ ExceptT (readPragmasSB flagsWithExts file sb0)
+              dynFlags <- pure $ lang_set dynFlags $ baseLanguage flags
+              let !runCppHere = xopt Cpp dynFlags && needsCpp bytes
+              if not runCppHere && not isLhs
+                then finishParse dynFlags sb0 lazyStr interesting decBr
+                else do
+                  str <- if not runCppHere then pure lazyStr else liftIO $ runCpp (cppFlags flags) file lazyStr
+                  let !sb1 = stringToStringBuffer (if isLhs then unlit file str else str)
+                  dynFlags' <-
+                    if not runCppHere
+                      then pure dynFlags
+                      else do
+                        df <- withExceptT (parsePragmasErr str) $ ExceptT (readPragmasSB flagsWithExts file (if isLhs then stringToStringBuffer str else sb1))
+                        pure $ lang_set df $ baseLanguage flags
+                  finishParse dynFlags' sb1 str (hasCandidateBlockCommentStr str) (hasDecBracketStr str)
     _ -> do
       str <- case mstr of
         Just x -> pure x
@@ -429,15 +466,18 @@ parseModuleExPrepared PreparedParseFlags{ppfFlags = flags, ppfFlagsWithExts = fl
       dynFlags <- pure $ lang_set dynFlags $ baseLanguage flags
       finishParse dynFlags sb1 str (hasCandidateBlockCommentStr str) (hasDecBracketStr str)
 
-    finishParse dynFlags sb errStr interesting decBr =
-      case parseFileSB file dynFlags sb of
+    finishParse dynFlags =
+      finishParseWithOpts Nothing (initParserOpts dynFlags)
+
+    finishParseWithOpts mHdrPragmas popts sb errStr interesting decBr =
+      case parseFileWithOpts file popts sb of
         POk s a -> do
           let errs = bagToList . getMessages $ GhcPsMessage <$> snd (getPsMessages s)
           if not $ null errs then
             ExceptT $ parseFailureErr errStr $ NE.fromList errs
           else do
             let !table = extendFixityTable (fixitiesFromModule a) baseFixTable
-            pure $ mkModuleEx interesting decBr (applyFixitiesModuleWith table a)
+            pure $ mkModuleExWithPragmas mHdrPragmas interesting decBr (applyFixitiesModuleWith table a)
         PFailed s ->
           ExceptT $ parseFailureErr errStr $ NE.fromList . bagToList . getMessages $ GhcPsMessage <$> snd (getPsMessages s)
 
@@ -648,6 +688,142 @@ hasCandidateBlockCommentStr = scan
       | otherwise = endsWithHash xs (d - 1)
     endsWithHash (_:xs) !d = endsWithHash xs d
     endsWithHash [] _ = True
+
+-- | Conservative, exact fast-path scanner for leading @{-# LANGUAGE ... #-}@
+--   and @{-# OPTIONS_GHC ... #-}@ header pragmas in a UTF-8 'BS.ByteString'.
+--   Returns @Just (pragmas, extChanges)@ with exact 'RealSrcSpan' locations
+--   matching GHC's 'EpaBlockComment's when all header pragmas are simple ASCII
+--   and all options are handled by the fast path, or 'Nothing' to fall back to
+--   GHC's 'getOptions' / 'parseDynamicFilePragma' / 'Opt_KeepRawTokenStream'.
+scanHeaderPragmasBS :: FilePath -> BS.ByteString -> Maybe ([(LEpaComment, String)], [(Bool, Extension)])
+scanHeaderPragmasBS file bs = scan 0 1 1 [] []
+  where
+    !len = BS.length bs
+    fsFile = mkFastString file
+
+    scan !i !line !col accP accE
+      | i >= len = Just (accP, reverse accE)
+      | otherwise = case BSU.unsafeIndex bs i of
+          32 -> scan (i + 1) line (col + 1) accP accE -- ' '
+          10 -> scan (i + 1) (line + 1) 1 accP accE -- '\n'
+          13 -> Nothing -- '\r': fall back for CRLF line handling
+          9  -> Nothing -- '\t': fall back for tab-stop columns
+          45 | i + 1 < len && BSU.unsafeIndex bs (i + 1) == 45 -> -- "--"
+                -- Check that "--" is a line comment (not an operator like "-->")
+                if isLineCommentAt (i + 2)
+                  then skipLine (i + 2) line accP accE
+                  else finishAt i accP accE
+          123 | i + 1 < len && BSU.unsafeIndex bs (i + 1) == 45 -> -- "{-"
+                if i + 2 < len && BSU.unsafeIndex bs (i + 2) == 35 -- "{-#"
+                  then scanPragma i line col (i + 3) line (col + 3) accP accE
+                  else Nothing -- regular block comment in header: fall back
+          35 -> Nothing -- '#' in header: fall back
+          _ -> finishAt i accP accE
+
+    isLineCommentAt !j
+      | j >= len = True
+      | otherwise = case BSU.unsafeIndex bs j of
+          45 -> isLineCommentAt (j + 1) -- "---"
+          b -> not (isAsciiSymbolByte b) && b < 0x80
+
+    isAsciiSymbolByte b =
+      b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 42
+        || b == 43 || b == 46 || b == 47 || b == 58 || b == 60 || b == 61
+        || b == 62 || b == 63 || b == 64 || b == 92 || b == 94 || b == 124 || b == 126
+
+    skipLine !i !line accP accE =
+      case BS.elemIndex 10 (BSU.unsafeDrop i bs) of
+        Nothing -> Just (accP, reverse accE)
+        Just rel -> scan (i + rel + 1) (line + 1) 1 accP accE
+
+    scanPragma !startI !startL !startC !j !line !col accP accE
+      | j >= len = Nothing
+      | otherwise = case BSU.unsafeIndex bs j of
+          10 -> scanPragma startI startL startC (j + 1) (line + 1) 1 accP accE
+          13 -> Nothing
+          9  -> Nothing
+          35 | j + 2 < len
+             , BSU.unsafeIndex bs (j + 1) == 45
+             , BSU.unsafeIndex bs (j + 2) == 125 -> -- "#-}"
+                let !endI = j + 3
+                    !endC = col + 3
+                    rawText = BS8.unpack (BSU.unsafeTake (endI - startI) (BSU.unsafeDrop startI bs))
+                    body = trim (BS8.unpack (BSU.unsafeTake (j - (startI + 3)) (BSU.unsafeDrop (startI + 3) bs)))
+                    !sp = mkRealSrcSpan (mkRealSrcLoc fsFile startL startC) (mkRealSrcLoc fsFile line endC)
+                    !comm = L (EpaSpan (RealSrcSpan sp Strict.Nothing)) (EpaComment (EpaBlockComment rawText) sp)
+                in case parseHeaderPragmaBody body of
+                    Nothing -> Nothing
+                    Just exts -> scan endI line endC ((comm, body) : accP) (reverse exts ++ accE)
+          123 | j + 1 < len && BSU.unsafeIndex bs (j + 1) == 45 -> Nothing -- nested "{-"
+          45  | j + 1 < len && BSU.unsafeIndex bs (j + 1) == 45 -> Nothing -- "--" inside pragma
+          b   | b >= 0x80 -> Nothing -- non-ASCII inside pragma
+              | otherwise -> scanPragma startI startL startC (j + 1) line (col + 1) accP accE
+
+    finishAt !i accP accE
+      | hasTrailingHeaderPragma i = Nothing
+      | otherwise = Just (accP, reverse accE)
+
+    -- Check if any "{-#" after offset i is a LANGUAGE or OPTIONS pragma.
+    hasTrailingHeaderPragma !pos
+      | pos + 10 >= len = False
+      | otherwise = case BS.elemIndex 123 (BSU.unsafeDrop pos bs) of -- '{'
+          Nothing -> False
+          Just rel ->
+            let !k = pos + rel
+            in if k + 2 < len && BSU.unsafeIndex bs (k + 1) == 45 && BSU.unsafeIndex bs (k + 2) == 35
+                 then
+                   let !q = skipSp (k + 3)
+                   in matchWordCI q "language" || matchWordCI q "options" || hasTrailingHeaderPragma (k + 3)
+                 else hasTrailingHeaderPragma (k + 1)
+
+    skipSp !k
+      | k < len && BSU.unsafeIndex bs k <= 32 = skipSp (k + 1)
+      | otherwise = k
+
+    matchWordCI !k [] = k >= len || BSU.unsafeIndex bs k <= 32 || BSU.unsafeIndex bs k == 95 -- '_'
+    matchWordCI !k (c : cs)
+      | k >= len = False
+      | (BSU.unsafeIndex bs k .|. 0x20) == fromIntegral (ord c) = matchWordCI (k + 1) cs
+      | otherwise = False
+
+    parseHeaderPragmaBody :: String -> Maybe [(Bool, Extension)]
+    parseHeaderPragmaBody body
+      | Just rest <- stripPrefixCIAscii "LANGUAGE " body = parseLangExts (splitOn "," rest)
+      | Just rest <- stripPrefixCIAscii "OPTIONS_GHC " body = parseOptFlags rest
+      | Just rest <- stripPrefixCIAscii "OPTIONS " body = parseOptFlags rest
+      | otherwise = Nothing
+
+    parseLangExts :: [String] -> Maybe [(Bool, Extension)]
+    parseLangExts [] = Just []
+    parseLangExts (raw : rest) = do
+      let name = trim raw
+      toggle <- parseLangName name
+      more <- parseLangExts rest
+      pure (toggle : more)
+
+    parseLangName :: String -> Maybe (Bool, Extension)
+    parseLangName name
+      | Just ext <- lookupXFlag name = Just (True, ext)
+      | Just base <- stripPrefix "No" name
+      , Just ext <- lookupXFlag base = Just (False, ext)
+      | otherwise = Nothing
+
+    parseOptFlags :: String -> Maybe [(Bool, Extension)]
+    parseOptFlags rest
+      | any (\c -> c == '"' || c == '\'' || c == '\\') rest = Nothing
+      | otherwise = go (words rest)
+      where
+        go [] = Just []
+        go (w : ws) = case classifyFastOption w of
+          Nothing -> Nothing
+          Just Nothing -> go ws
+          Just (Just toggle) -> (toggle :) <$> go ws
+
+    stripPrefixCIAscii :: String -> String -> Maybe String
+    stripPrefixCIAscii [] s = Just s
+    stripPrefixCIAscii (p : ps) (c : cs)
+      | p == c || toLower p == toLower c = stripPrefixCIAscii ps cs
+    stripPrefixCIAscii _ _ = Nothing
 
 -- | Given a line number, and some source code, put bird ticks around the appropriate bit.
 context :: Int -> String -> String
